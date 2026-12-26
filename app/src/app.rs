@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use iced::widget::{
     Column, Space, button, canvas, column, container, progress_bar, row, rule, scrollable,
-    slider, text, text_input, toggler, vertical_slider,
+    slider, text, text_input, vertical_slider,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Font, Length, Size, Subscription, Task, Theme,
@@ -12,27 +12,28 @@ use iced::{
 };
 
 use sbx_win_core::{
-    Ae7Backend, Ae7State, AudioQuality, DacFilter, DirectModeState, EQ_BAND_LABELS, EqState,
-    HeadphoneGain, MockBackend, OutputMode,
+    Ae7Backend, Ae7State, AudioQuality, BackendKind, DacFilter, DirectModeState, EQ_BAND_LABELS,
+    EqState, HeadphoneGain, MockBackend, OutputMode,
 };
 use sbx_win_profiles::{CreativeEqPreset, CreativeProfile, save_profile, user_profiles_dir};
 
 use crate::autostart;
+use crate::icons;
 use crate::platform_ui::{APP_LICENSE, APP_REPO_URL, open_repo_url, pick_save_log_path, redact_sensitive};
 use crate::presets::{load_available_eq_presets, load_available_profiles};
 use crate::settings::{AppSettings, Lang, load_settings, save_settings, settings_path};
 use crate::style::{
-    Palette, action_button, badge, card, link_button, meter_bar_style, nav_button, pill_button,
-    warn_banner,
+    Palette, action_button, badge, card, card_hero, chip_button, link_button, meter_bar_style,
+    nav_button, pill_button, slider_appearance, styled_toggler, warn_banner,
 };
 use crate::tray_hotkeys::{HOTKEY_SPECS, TrayCommand, TrayController, TrayMenuState};
 use crate::ui_eq_curve::EqCurveProgram;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
-    Status,
     Sbx,
     Equalizer,
+    Playback,
     Settings,
     About,
 }
@@ -140,8 +141,8 @@ pub fn run_gui(force_mock: bool, start_minimized_arg: bool) -> iced::Result {
     let icon = window::icon::from_rgba(include_bytes!("../assets/icon32.rgba").to_vec(), 32, 32).ok();
 
     let win = window::Settings {
-        size: Size::new(1040.0, 780.0),
-        min_size: Some(Size::new(840.0, 620.0)),
+        size: Size::new(1120.0, 740.0),
+        min_size: Some(Size::new(920.0, 600.0)),
         visible: !hide_on_boot || cfg!(not(windows)),
         icon,
         ..window::Settings::default()
@@ -154,6 +155,7 @@ pub fn run_gui(force_mock: bool, start_minimized_arg: bool) -> iced::Result {
     )
     .title(SbxWinApp::title)
     .theme(SbxWinApp::theme)
+    .style(SbxWinApp::window_style)
     .subscription(SbxWinApp::subscription)
     .exit_on_close_request(false)
     .window(win)
@@ -243,7 +245,7 @@ impl SbxWinApp {
             settings,
             tray,
             window_hidden,
-            tab: NavTab::Status,
+            tab: NavTab::Sbx,
             last_error,
             status_notice: None,
             probe_text: String::new(),
@@ -280,6 +282,14 @@ impl SbxWinApp {
             Theme::Dark
         } else {
             Theme::Light
+        }
+    }
+
+    fn window_style(&self, _theme: &Theme) -> iced::theme::Style {
+        let pal = Palette::for_mode(self.settings.dark_theme);
+        iced::theme::Style {
+            background_color: pal.bg,
+            text_color: pal.text_primary,
         }
     }
 
@@ -887,83 +897,164 @@ impl SbxWinApp {
     fn view(&self) -> Element<'_, Message> {
         let pal = Palette::for_mode(self.settings.dark_theme);
 
+        // Top Header Bar (matching sbx-command)
+        let header_status = self
+            .last_error
+            .as_deref()
+            .or(self.status_notice.as_deref())
+            .unwrap_or_else(|| self.tr("Готово", "Ready"));
+        let header_status_color = if self.last_error.is_some() {
+            pal.warn_fg
+        } else {
+            pal.text_muted
+        };
+
         let header = container(
             row![
+                text(header_status)
+                    .size(12)
+                    .color(header_status_color)
+                    .width(Length::FillPortion(2)),
                 column![
-                    text("sbx-command-win").size(18).color(pal.text_primary),
-                    text(self.state.endpoint_name.as_str())
-                        .size(12)
-                        .color(pal.text_muted),
+                    text("SBX Command").size(13.5).color(pal.text_primary),
+                    text(self.tr(
+                        "Панель управления для Windows 11",
+                        "Control panel for Windows 11",
+                    ))
+                    .size(11)
+                    .color(pal.text_muted),
                 ]
-                .spacing(2),
-                Space::new().width(Length::Fill),
-                badge(
-                    if self.state.direct_mode.is_direct() {
-                        "DIRECT STEREO"
-                    } else {
-                        self.tr("DSP РЕЖИМ", "DSP MODE")
-                    },
-                    if self.state.direct_mode.is_direct() { pal.info_bg } else { pal.ok_bg },
-                    if self.state.direct_mode.is_direct() { pal.info_fg } else { pal.ok_fg },
-                ),
-                badge(self.backend.kind().label(), pal.chip_bg, pal.text_muted),
-                pill_button(pal, self.tr("Обновить", "Refresh"), false, Message::Refresh),
-                pill_button(
-                    pal,
-                    if self.settings.lang == Lang::Ru { "RU" } else { "EN" },
-                    false,
-                    Message::ToggleLang,
-                ),
-                pill_button(
-                    pal,
-                    if self.settings.dark_theme { "☀" } else { "☾" },
-                    false,
-                    Message::ToggleTheme,
-                ),
+                .align_x(Alignment::Center)
+                .width(Length::FillPortion(3)),
+                row![
+                    Space::new().width(Length::Fill),
+                    text(self.tr("Тема", "Theme"))
+                        .size(11.5)
+                        .color(pal.text_muted),
+                    chip_button(
+                        pal,
+                        if self.settings.dark_theme {
+                            self.tr("Тёмная", "Dark")
+                        } else {
+                            self.tr("Светлая", "Light")
+                        },
+                        false,
+                        true,
+                        Message::ToggleTheme,
+                    ),
+                    text(self.tr("Язык", "Language"))
+                        .size(11.5)
+                        .color(pal.text_muted),
+                    chip_button(
+                        pal,
+                        if self.settings.lang == Lang::Ru {
+                            "Русский"
+                        } else {
+                            "English"
+                        },
+                        false,
+                        true,
+                        Message::ToggleLang,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::FillPortion(3)),
             ]
-            .spacing(10)
+            .spacing(12)
             .align_y(Alignment::Center),
         )
-        .padding([10, 16])
         .width(Length::Fill)
+        .padding([8, 14])
         .style(move |_| container::Style {
             background: Some(Background::Color(pal.header_bg)),
+            ..Default::default()
+        });
+
+        // Branded Sidebar Device Card (matching sbx-command)
+        let (badge_txt, badge_bg, badge_fg) = match self.backend.kind() {
+            BackendKind::WindowsSoundCore => (
+                self.tr("ISoundCore", "ISoundCore"),
+                pal.ok_bg,
+                pal.ok_fg,
+            ),
+            BackendKind::WindowsCoreAudioOnly => (
+                self.tr("Только чтение", "Read-only"),
+                pal.warn_bg,
+                pal.warn_fg,
+            ),
+            BackendKind::Mock => (
+                self.tr("Симулятор", "Simulator"),
+                pal.info_bg,
+                pal.info_fg,
+            ),
+        };
+        let cap_txt = if self.state.direct_mode.is_direct() {
+            "Direct Stereo • 2ch"
+        } else {
+            "DSP • CtxHdC64"
+        };
+        let brand_card = container(
+            column![
+                row![
+                    icons::icon(icons::APP_ICON_SVG, 24.0, None),
+                    text("SOUND BLASTER AE-7")
+                        .size(13)
+                        .color(pal.text_primary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                badge(badge_txt, badge_bg, badge_fg),
+                text(cap_txt).size(11).color(pal.text_muted),
+            ]
+            .spacing(6),
+        )
+        .width(Length::Fill)
+        .padding(12)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.brand_bg)),
             border: Border {
                 color: pal.border,
                 width: 1.0,
-                radius: border::radius(0.0),
+                radius: border::radius(12.0),
             },
             ..Default::default()
         });
 
         let sidebar = container(
             column![
+                brand_card,
                 nav_button(
                     pal,
-                    self.tr("Обзор и тракт", "Status & Output"),
-                    self.tab == NavTab::Status,
-                    Message::SelectTab(NavTab::Status),
-                ),
-                nav_button(
-                    pal,
-                    self.tr("SBX и Scout", "SBX & Scout"),
+                    icons::NAV_SBX_SVG,
+                    "SBX Acoustic Engine",
                     self.tab == NavTab::Sbx,
                     Message::SelectTab(NavTab::Sbx),
                 ),
                 nav_button(
                     pal,
+                    icons::NAV_EQ_SVG,
                     self.tr("Эквалайзер", "Equalizer"),
                     self.tab == NavTab::Equalizer,
                     Message::SelectTab(NavTab::Equalizer),
                 ),
                 nav_button(
                     pal,
+                    icons::NAV_PLAYBACK_SVG,
+                    self.tr("Воспроизведение", "Playback"),
+                    self.tab == NavTab::Playback,
+                    Message::SelectTab(NavTab::Playback),
+                ),
+                nav_button(
+                    pal,
+                    icons::NAV_SETTINGS_SVG,
                     self.tr("Трей и хоткеи", "Tray & Hotkeys"),
                     self.tab == NavTab::Settings,
                     Message::SelectTab(NavTab::Settings),
                 ),
                 nav_button(
                     pal,
+                    icons::NAV_ABOUT_SVG,
                     self.tr("Об приложении", "About"),
                     self.tab == NavTab::About,
                     Message::SelectTab(NavTab::About),
@@ -973,41 +1064,117 @@ impl SbxWinApp {
                     .size(11)
                     .color(pal.text_muted),
             ]
-            .spacing(6),
+            .spacing(8),
         )
-        .width(200)
+        .width(Length::Fixed(242.0))
         .height(Length::Fill)
-        .padding(12)
+        .padding([12, 10])
         .style(move |_| container::Style {
             background: Some(Background::Color(pal.sidebar_bg)),
-            border: Border {
-                color: pal.border,
-                width: 1.0,
-                radius: border::radius(0.0),
-            },
             ..Default::default()
         });
 
-        let body = match self.tab {
-            NavTab::Status => self.view_status(pal),
+        let tab_page = match self.tab {
             NavTab::Sbx => self.view_sbx(pal),
             NavTab::Equalizer => self.view_equalizer(pal),
+            NavTab::Playback => self.view_playback(pal),
             NavTab::Settings => self.view_settings(pal),
             NavTab::About => self.view_about(pal),
         };
 
-        let content = container(scrollable(body))
+        let viewport = scrollable(container(tab_page).padding([16, 18]).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        // Persistent Bottom Control Footer (matching sbx-command)
+        let pct = (self.state.volume_scalar * 100.0).round() as u32;
+        let footer = container(
+            row![
+                chip_button(
+                    pal,
+                    self.tr("Колонки", "Speakers"),
+                    self.state.output_mode == OutputMode::Speakers,
+                    true,
+                    Message::SetOutput(OutputMode::Speakers),
+                ),
+                chip_button(
+                    pal,
+                    self.tr("Наушники", "Headphones"),
+                    self.state.output_mode == OutputMode::Headphones,
+                    true,
+                    Message::SetOutput(OutputMode::Headphones),
+                ),
+                text("Direct Mode").size(12.5).color(pal.text_primary),
+                styled_toggler(
+                    pal,
+                    self.state.direct_mode.is_direct(),
+                    true,
+                    20.0,
+                    |on| {
+                        Message::SetDirectMode(if on {
+                            DirectModeState::DirectMode
+                        } else {
+                            DirectModeState::DspMode
+                        })
+                    },
+                ),
+                text(self.tr("Мастер", "Master"))
+                    .size(12.5)
+                    .color(pal.text_primary),
+                styled_toggler(pal, !self.state.muted, true, 20.0, |_| Message::ToggleMute),
+                slider(0.0..=1.0, self.state.volume_scalar, Message::VolumeChanged)
+                    .step(0.01_f32)
+                    .width(Length::Fill)
+                    .style(move |_, status| slider_appearance(pal, true, status)),
+                text(format!("{pct}%"))
+                    .size(13)
+                    .color(if self.state.muted {
+                        pal.warn_fg
+                    } else {
+                        pal.value_fg
+                    })
+                    .width(Length::Fixed(46.0)),
+                chip_button(pal, self.tr("Обновить", "Refresh"), false, true, Message::Refresh),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([10, 16])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.footer_bg)),
+            ..Default::default()
+        });
+
+        let body = row![
+            sidebar,
+            rule::vertical(1.0).style(move |_| rule::Style {
+                color: pal.border,
+                radius: border::Radius::default(),
+                fill_mode: rule::FillMode::Full,
+                snap: true,
+            }),
+            viewport,
+        ]
+        .height(Length::Fill)
+        .width(Length::Fill);
+
+        let hdivider = move || {
+            rule::horizontal(1.0).style(move |_| rule::Style {
+                color: pal.border,
+                radius: border::Radius::default(),
+                fill_mode: rule::FillMode::Full,
+                snap: true,
+            })
+        };
+
+        container(column![header, hdivider(), body, hdivider(), footer])
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([14, 18])
             .style(move |_| container::Style {
                 background: Some(Background::Color(pal.bg)),
                 ..Default::default()
-            });
-
-        column![header, row![sidebar, content].height(Length::Fill)]
-            .width(Length::Fill)
-            .height(Length::Fill)
+            })
             .into()
     }
 
@@ -1022,7 +1189,7 @@ impl SbxWinApp {
         col
     }
 
-    fn view_status(&self, pal: Palette) -> Element<'_, Message> {
+    fn view_playback(&self, pal: Palette) -> Element<'_, Message> {
         let mut col = self.view_alerts(pal).spacing(10);
         for w in &self.state.warnings {
             col = col.push(warn_banner(pal, w.as_str()));
@@ -1083,7 +1250,7 @@ impl SbxWinApp {
             });
         }
 
-        col = col.push(card(
+        col = col.push(card_hero(
             pal,
             column![
                 row![
@@ -1125,27 +1292,16 @@ impl SbxWinApp {
             pal,
             column![
                 row![
-                    text(self.tr("Громкость и пик-метр", "Master Volume & Peak Meter"))
+                    text(self.tr("Уровень сигнала (пик-метр)", "Output Level & Peak Meter"))
                         .size(15)
                         .color(pal.text_primary),
                     Space::new().width(Length::Fill),
                     text(format!("{pct}%"))
-                        .size(16)
-                        .color(if self.state.muted { pal.text_muted } else { pal.accent }),
-                    pill_button(
-                        pal,
-                        if self.state.muted {
-                            self.tr("Звук выкл", "Muted")
-                        } else {
-                            self.tr("Выкл. звук", "Mute")
-                        },
-                        self.state.muted,
-                        Message::ToggleMute,
-                    ),
+                        .size(14)
+                        .color(if self.state.muted { pal.warn_fg } else { pal.value_fg }),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-                slider(0.0..=1.0, self.state.volume_scalar, Message::VolumeChanged).step(0.01_f32),
                 row![
                     text(self.tr("Пик", "Peak")).size(12).color(pal.text_muted),
                     progress_bar(0.0..=1.0, self.state.peak_level)
@@ -1300,15 +1456,14 @@ impl SbxWinApp {
 
     fn effect_row<'a>(&self, pal: Palette, spec: EffectRowSpec<'a>, locked: bool) -> Element<'a, Message> {
         let pct = format!("{}%", (spec.value * 100.0).round() as u32);
-        let toggle_el = toggler(spec.enabled)
-            .size(18)
-            .on_toggle_maybe(if locked { None } else { Some(spec.on_toggle) });
+        let toggle_el = styled_toggler(pal, spec.enabled, !locked, 18.0, spec.on_toggle);
         let ctrl: Element<'a, Message> = if locked {
             progress_bar(0.0..=1.0, spec.value).length(Length::Fill).girth(8).into()
         } else {
             slider(0.0..=1.0, spec.value, spec.on_slide)
                 .step(0.01_f32)
                 .on_release(Message::CommitSbx)
+                .style(move |_, status| slider_appearance(pal, true, status))
                 .into()
         };
         row![
@@ -1320,7 +1475,7 @@ impl SbxWinApp {
             ctrl,
             text(pct)
                 .size(13)
-                .color(if locked { pal.text_muted } else { pal.accent })
+                .color(if locked { pal.text_muted } else { pal.value_fg })
                 .width(46),
         ]
         .spacing(12)
@@ -1336,8 +1491,8 @@ impl SbxWinApp {
             col = col.push(warn_banner(
                 pal,
                 self.tr(
-                    "Direct Mode включён — SBX и Scout Mode заблокированы. Переключитесь в DSP Mode на вкладке «Обзор и тракт».",
-                    "Direct Mode is ON — SBX and Scout Mode are locked. Switch to DSP Mode in 'Status & Output'.",
+                    "Direct Mode включён — SBX и Scout Mode заблокированы. Переключитесь в DSP Mode на нижней панели.",
+                    "Direct Mode is ON — SBX and Scout Mode are locked. Switch to DSP Mode using the bottom bar.",
                 ),
             ));
         }
@@ -1377,13 +1532,13 @@ impl SbxWinApp {
                     self.profile_picker_open,
                     Message::ToggleProfilePicker,
                 ),
-                button(text(self.tr("Применить", "Apply")).size(13))
-                    .padding([7, 14])
-                    .on_press_maybe(if locked || self.selected_profile_idx.is_none() {
-                        None
-                    } else {
-                        Some(Message::ApplySelectedProfile)
-                    }),
+                action_button(
+                    pal,
+                    self.tr("Применить", "Apply"),
+                    true,
+                    !locked && self.selected_profile_idx.is_some(),
+                    Message::ApplySelectedProfile,
+                ),
                 Space::new().width(12),
                 text_input(
                     self.tr("Имя нового профиля...", "New profile name..."),
@@ -1391,9 +1546,13 @@ impl SbxWinApp {
                 )
                 .on_input(Message::NewProfileNameChanged)
                 .width(Length::Fill),
-                button(text(self.tr("Сохранить", "Save")).size(13))
-                    .padding([7, 14])
-                    .on_press(Message::SaveCustomProfile),
+                action_button(
+                    pal,
+                    self.tr("Сохранить", "Save"),
+                    false,
+                    true,
+                    Message::SaveCustomProfile,
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -1412,16 +1571,20 @@ impl SbxWinApp {
             ));
         }
 
-        col = col.push(card(pal, profile_card));
+        col = col.push(card_hero(pal, profile_card));
 
         // Master + Scout Mode card
         col = col.push(card(
             pal,
             row![
                 row![
-                    toggler(self.state.sbx.master_enabled)
-                        .size(20)
-                        .on_toggle_maybe(if locked { None } else { Some(Message::SbxMasterToggled) }),
+                    styled_toggler(
+                        pal,
+                        self.state.sbx.master_enabled,
+                        !locked,
+                        20.0,
+                        Message::SbxMasterToggled,
+                    ),
                     text(self.tr("SBX Master (THX)", "SBX Master (THX)"))
                         .size(14)
                         .color(pal.text_primary),
@@ -1430,9 +1593,13 @@ impl SbxWinApp {
                 .align_y(Alignment::Center),
                 Space::new().width(Length::Fill),
                 row![
-                    toggler(self.state.sbx.scout_enabled)
-                        .size(20)
-                        .on_toggle_maybe(if locked { None } else { Some(Message::ScoutToggled) }),
+                    styled_toggler(
+                        pal,
+                        self.state.sbx.scout_enabled,
+                        !locked,
+                        20.0,
+                        Message::ScoutToggled,
+                    ),
                     text("Scout Mode").size(14).color(pal.text_primary),
                 ]
                 .spacing(10)
@@ -1453,6 +1620,7 @@ impl SbxWinApp {
                 .step(1.0_f32)
                 .on_release(Message::CommitSbx)
                 .width(180)
+                .style(move |_, status| slider_appearance(pal, true, status))
                 .into()
         };
 
@@ -1593,9 +1761,13 @@ impl SbxWinApp {
 
         let mut eq_top = column![
             row![
-                toggler(self.state.eq.enabled)
-                    .size(20)
-                    .on_toggle_maybe(if locked { None } else { Some(Message::EqToggled) }),
+                styled_toggler(
+                    pal,
+                    self.state.eq.enabled,
+                    !locked,
+                    20.0,
+                    Message::EqToggled,
+                ),
                 text(self.tr("10-полосный эквалайзер", "10-Band Graphic Equalizer"))
                     .size(15)
                     .color(pal.text_primary),
@@ -1609,16 +1781,20 @@ impl SbxWinApp {
                     self.eq_picker_open,
                     Message::ToggleEqPicker,
                 ),
-                button(text(self.tr("Применить", "Apply")).size(13))
-                    .padding([6, 12])
-                    .on_press_maybe(if locked || self.selected_eq_preset_idx.is_none() {
-                        None
-                    } else {
-                        Some(Message::ApplyEqPreset)
-                    }),
-                button(text("Flat").size(13))
-                    .padding([6, 12])
-                    .on_press_maybe(if locked { None } else { Some(Message::ResetEqFlat) }),
+                action_button(
+                    pal,
+                    self.tr("Применить", "Apply"),
+                    true,
+                    !locked && self.selected_eq_preset_idx.is_some(),
+                    Message::ApplyEqPreset,
+                ),
+                action_button(
+                    pal,
+                    "Flat",
+                    false,
+                    !locked,
+                    Message::ResetEqFlat,
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -1637,7 +1813,7 @@ impl SbxWinApp {
             ));
         }
 
-        col = col.push(card(
+        col = col.push(card_hero(
             pal,
             eq_top
                 .push(
@@ -1664,12 +1840,13 @@ impl SbxWinApp {
                             Element::from(
                                 slider(-12.0..=12.0, self.state.eq.preamp_db, Message::EqPreampChanged)
                                     .step(1.0_f32)
-                                    .on_release(Message::CommitEq),
+                                    .on_release(Message::CommitEq)
+                                    .style(move |_, status| slider_appearance(pal, true, status)),
                             )
                         },
                         text(format!("{:+.0} dB", self.state.eq.preamp_db))
                             .size(13)
-                            .color(pal.accent)
+                            .color(pal.value_fg)
                             .width(58),
                     ]
                     .spacing(10)
@@ -1694,13 +1871,14 @@ impl SbxWinApp {
                     .step(1.0_f32)
                     .on_release(Message::CommitEq)
                     .height(145)
+                    .style(move |_, status| slider_appearance(pal, true, status))
                     .into()
             };
             bands_row = bands_row.push(
                 column![
                     text(format!("{db:+.0} dB"))
                         .size(11)
-                        .color(if locked { pal.text_muted } else { pal.accent }),
+                        .color(if locked { pal.text_muted } else { pal.value_fg }),
                     sl,
                     text(*label).size(11).color(pal.text_muted),
                 ]
@@ -1732,7 +1910,7 @@ impl SbxWinApp {
             )
         };
 
-        col = col.push(card(
+        col = col.push(card_hero(
             pal,
             column![
                 row![
@@ -1744,9 +1922,7 @@ impl SbxWinApp {
                 ]
                 .align_y(Alignment::Center),
                 row![
-                    toggler(autostart_on)
-                        .size(18)
-                        .on_toggle(Message::ToggleAutostart),
+                    styled_toggler(pal, autostart_on, true, 18.0, Message::ToggleAutostart),
                     text(self.tr(
                         "Запускать вместе с Windows (HKCU\\...\\Run, без прав администратора)",
                         "Start with Windows (HKCU\\...\\Run, no admin required)",
@@ -1757,9 +1933,13 @@ impl SbxWinApp {
                 .spacing(12)
                 .align_y(Alignment::Center),
                 row![
-                    toggler(self.settings.minimize_to_tray)
-                        .size(18)
-                        .on_toggle(Message::ToggleMinimizeToTray),
+                    styled_toggler(
+                        pal,
+                        self.settings.minimize_to_tray,
+                        true,
+                        18.0,
+                        Message::ToggleMinimizeToTray,
+                    ),
                     text(self.tr(
                         "Сворачивать в трей при закрытии окна",
                         "Minimize to tray when closing the window",
@@ -1770,9 +1950,13 @@ impl SbxWinApp {
                 .spacing(12)
                 .align_y(Alignment::Center),
                 row![
-                    toggler(self.settings.start_minimized)
-                        .size(18)
-                        .on_toggle(Message::ToggleStartMinimized),
+                    styled_toggler(
+                        pal,
+                        self.settings.start_minimized,
+                        true,
+                        18.0,
+                        Message::ToggleStartMinimized,
+                    ),
                     text(self.tr(
                         "Запускать свёрнутым в трей (--minimized)",
                         "Start minimized to tray (--minimized)",
@@ -1783,9 +1967,13 @@ impl SbxWinApp {
                 .spacing(12)
                 .align_y(Alignment::Center),
                 row![
-                    toggler(self.settings.hotkeys_enabled)
-                        .size(18)
-                        .on_toggle(Message::ToggleHotkeys),
+                    styled_toggler(
+                        pal,
+                        self.settings.hotkeys_enabled,
+                        true,
+                        18.0,
+                        Message::ToggleHotkeys,
+                    ),
                     text(self.tr(
                         "Включить глобальные горячие клавиши",
                         "Enable global hotkeys",
@@ -1856,7 +2044,7 @@ impl SbxWinApp {
             .align_y(Alignment::Center)
         };
 
-        let about_card = card(
+        let about_card = card_hero(
             pal,
             column![
                 text(self.tr("Об приложении", "About"))
