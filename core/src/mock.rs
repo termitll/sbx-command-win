@@ -19,8 +19,10 @@ impl Default for MockBackend {
 
 impl MockBackend {
     pub fn new() -> Self {
-        let mut state = Ae7State::default();
-        state.sound_core_attached = false;
+        let mut state = Ae7State {
+            sound_core_attached: false,
+            ..Ae7State::default()
+        };
         state.warnings.push("Mock backend active — no hardware commands are sent.".to_string());
         Self { state, tick: 0 }
     }
@@ -259,10 +261,12 @@ mod tests {
         ));
 
         backend.set_direct_mode(DirectModeState::DspMode).unwrap();
-        let mut sbx = SbxSettings::default();
-        sbx.master_enabled = true;
-        sbx.surround_enabled = true;
-        sbx.surround_level = 0.42;
+        let sbx = SbxSettings {
+            master_enabled: true,
+            surround_enabled: true,
+            surround_level: 0.42,
+            ..SbxSettings::default()
+        };
         backend.apply_sbx(&sbx).unwrap();
 
         backend.set_sbx_master(false).unwrap();

@@ -13,6 +13,10 @@ where
     Ok(opt.unwrap_or_default())
 }
 
+fn finite_clamp(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if v.is_finite() { v.clamp(lo, hi) } else { default }
+}
+
 /// Turns Creative JSON IDs such as `AdventureAndAction` or `BaseProfile` into readable labels
 /// while keeping acronyms (`FPS`, `MOBA`, `RPG`) intact.
 pub fn prettify_id(id: &str) -> String {
@@ -29,13 +33,12 @@ pub fn prettify_id(id: &str) -> String {
         if i > 0 && c.is_ascii_uppercase() {
             let prev = chars[i - 1];
             let next_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
-            if prev.is_ascii_lowercase()
+            if (prev.is_ascii_lowercase()
                 || prev.is_ascii_digit()
-                || (prev.is_ascii_uppercase() && next_lower)
+                || (prev.is_ascii_uppercase() && next_lower))
+                && !out.ends_with(' ')
             {
-                if !out.ends_with(' ') {
-                    out.push(' ');
-                }
+                out.push(' ');
             }
         }
         out.push(c);
@@ -209,17 +212,17 @@ impl CreativeProfile {
         Some(SbxSettings {
             master_enabled: s.sbx_master.enable,
             surround_enabled: s.surround.enable,
-            surround_level: s.surround.level,
+            surround_level: finite_clamp(s.surround.level, 0.0, 1.0, 0.0),
             crystalizer_enabled: s.crystalizer.enable,
-            crystalizer_level: s.crystalizer.level,
+            crystalizer_level: finite_clamp(s.crystalizer.level, 0.0, 1.0, 0.0),
             bass_enabled: s.bass.enable,
-            bass_level: s.bass.level,
-            bass_xover_hz: s.bass.x_over,
+            bass_level: finite_clamp(s.bass.level, 0.0, 1.0, 0.0),
+            bass_xover_hz: finite_clamp(s.bass.x_over, 10.0, 1000.0, 80.0),
             svm_enabled: s.svm.enable,
-            svm_level: s.svm.level,
-            svm_mode: s.svm.mode,
+            svm_level: finite_clamp(s.svm.level, 0.0, 1.0, 0.0),
+            svm_mode: s.svm.mode.min(2),
             dialog_plus_enabled: s.dialog_plus.enable,
-            dialog_plus_level: s.dialog_plus.level,
+            dialog_plus_level: finite_clamp(s.dialog_plus.level, 0.0, 1.0, 0.0),
             scout_enabled: s.scout.enable,
         })
     }
@@ -347,13 +350,13 @@ impl CreativeEqPreset {
         let mut bands_db = [0.0f32; 10];
         for (idx, freq) in EQ_BAND_FREQS_HZ.iter().enumerate() {
             if let Some(found) = s.bands.iter().find(|b| b.frequency == *freq) {
-                bands_db[idx] = found.value;
+                bands_db[idx] = finite_clamp(found.value, -24.0, 24.0, 0.0);
             }
         }
         Some(EqState {
             enabled: true,
             preset_name: self.display_name(),
-            preamp_db: s.pre_amp,
+            preamp_db: finite_clamp(s.pre_amp, -12.0, 12.0, 0.0),
             bands_db,
         })
     }

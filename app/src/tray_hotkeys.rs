@@ -11,7 +11,20 @@ pub const TRAY_CLASS_NAME: &str = "SbxCommandWinTrayClass";
 #[cfg(windows)]
 pub const TRAY_WINDOW_TITLE: &str = "sbx-command-win-tray";
 #[cfg(windows)]
-pub const WM_SHOW_EXISTING: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
+pub fn wm_show_existing() -> u32 {
+    static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MSG.get_or_init(|| {
+        let name: Vec<u16> = "sbx-command-win.ShowExisting.v1"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(
+                windows_core::PCWSTR(name.as_ptr()),
+            )
+        }
+    })
+}
 
 /// Commands delivered from the tray menu or global hotkeys to the `iced` UI loop.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -116,6 +129,17 @@ impl TrayController {
         let _ = enabled;
     }
 
+    pub fn is_alive(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.imp.is_alive()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -123,12 +147,14 @@ impl TrayController {
 
 #[cfg(windows)]
 mod imp {
+    use core::cell::Cell;
     use core::ffi::c_void;
     use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex, mpsc};
     use std::thread::{self, JoinHandle};
+    use std::time::Duration;
 
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -140,16 +166,17 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-        DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
-        GetMessageW, GetWindowLongPtrW, IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED,
-        MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-        SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_HOTKEY,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+        GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IDI_APPLICATION, LR_DEFAULTCOLOR,
+        LoadIconW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+        PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE,
+        WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        WS_OVERLAPPEDWINDOW,
     };
     use windows_core::PCWSTR;
 
-    use super::{TRAY_CLASS_NAME, TRAY_WINDOW_TITLE, TrayCommand, TrayMenuState, WM_SHOW_EXISTING};
+    use super::{TRAY_CLASS_NAME, TRAY_WINDOW_TITLE, TrayCommand, TrayMenuState, wm_show_existing};
     use sbx_win_core::OutputMode;
 
     const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -188,12 +215,24 @@ mod imp {
         tx: Sender<TrayCommand>,
         state: Arc<Mutex<TrayMenuState>>,
         hotkeys_requested: Arc<AtomicBool>,
-        hotkeys_registered: bool,
+        shutdown_requested: Arc<AtomicBool>,
+        hotkeys_registered: Cell<bool>,
+        hicon: HICON,
+        icon_owned: bool,
+    }
+
+    struct AliveGuard(Arc<AtomicBool>);
+    impl Drop for AliveGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
     }
 
     pub struct WinTrayHandle {
         hwnd_raw: AtomicIsize,
         hotkeys_requested: Arc<AtomicBool>,
+        shutdown_requested: Arc<AtomicBool>,
+        alive: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -204,30 +243,43 @@ mod imp {
             hotkeys_enabled: bool,
         ) -> Result<(Self, Vec<String>), String> {
             let hotkeys_requested = Arc::new(AtomicBool::new(hotkeys_enabled));
+            let shutdown_requested = Arc::new(AtomicBool::new(false));
+            let alive = Arc::new(AtomicBool::new(true));
             let hk_req_clone = Arc::clone(&hotkeys_requested);
+            let sd_clone = Arc::clone(&shutdown_requested);
+            let alive_clone = Arc::clone(&alive);
             let (ready_tx, ready_rx) = mpsc::channel::<Result<(isize, Vec<String>), String>>();
 
             let handle = thread::Builder::new()
                 .name("sbx-tray".to_string())
                 .spawn(move || {
-                    if let Err(err) = run_tray_loop(tx, state, hk_req_clone, &ready_tx) {
+                    let _alive_guard = AliveGuard(alive_clone);
+                    if let Err(err) =
+                        run_tray_loop(tx, state, hk_req_clone, sd_clone, &ready_tx)
+                    {
                         let _ = ready_tx.send(Err(err));
                     }
                 })
                 .map_err(|e| format!("Failed to spawn tray thread: {e}"))?;
 
             let (hwnd_val, warnings) = ready_rx
-                .recv()
-                .map_err(|_| "Tray thread exited before ready".to_string())??;
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| "Tray thread timed out or exited before ready".to_string())??;
 
             Ok((
                 Self {
                     hwnd_raw: AtomicIsize::new(hwnd_val),
                     hotkeys_requested,
+                    shutdown_requested,
+                    alive,
                     thread: Some(handle),
                 },
                 warnings,
             ))
+        }
+
+        pub fn is_alive(&self) -> bool {
+            self.alive.load(Ordering::Acquire)
         }
 
         pub fn set_hotkeys_enabled(&self, enabled: bool) {
@@ -244,6 +296,7 @@ mod imp {
 
     impl Drop for WinTrayHandle {
         fn drop(&mut self) {
+            self.shutdown_requested.store(true, Ordering::Release);
             let raw = self.hwnd_raw.swap(0, Ordering::AcqRel);
             if raw != 0 {
                 let hwnd = HWND(raw as *mut c_void);
@@ -273,14 +326,8 @@ mod imp {
         warnings
     }
 
-    fn make_nid(hwnd: HWND) -> NOTIFYICONDATAW {
-        let mut nid = NOTIFYICONDATAW::default();
-        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = hwnd;
-        nid.uID = 1;
-        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        nid.uCallbackMessage = WM_TRAY_ICON;
-        nid.hIcon = unsafe {
+    fn create_tray_icon() -> (HICON, bool) {
+        if let Ok(hicon) = unsafe {
             CreateIconFromResourceEx(
                 include_bytes!("../assets/icon32.png"),
                 true,
@@ -289,9 +336,21 @@ mod imp {
                 32,
                 LR_DEFAULTCOLOR,
             )
-            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
-            .unwrap_or_default()
-        };
+        } {
+            return (hicon, true);
+        }
+        let fallback = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
+        (fallback, false)
+    }
+
+    fn make_nid(hwnd: HWND, hicon: HICON) -> NOTIFYICONDATAW {
+        let mut nid = NOTIFYICONDATAW::default();
+        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY_ICON;
+        nid.hIcon = hicon;
         let tip: Vec<u16> = "sbx-command-win — Sound Blaster AE-7".encode_utf16().collect();
         let len = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..len].copy_from_slice(&tip[..len]);
@@ -302,6 +361,7 @@ mod imp {
         tx: Sender<TrayCommand>,
         state: Arc<Mutex<TrayMenuState>>,
         hotkeys_requested: Arc<AtomicBool>,
+        shutdown_requested: Arc<AtomicBool>,
         ready_tx: &Sender<Result<(isize, Vec<String>), String>>,
     ) -> Result<(), String> {
         let class_name = wide_z(TRAY_CLASS_NAME);
@@ -334,30 +394,40 @@ mod imp {
         }
         .map_err(|e| format!("CreateWindowExW failed: {}", e.message()))?;
 
+        let (hicon, icon_owned) = create_tray_icon();
         let ctx = Box::new(TrayContext {
             tx,
             state,
             hotkeys_requested: Arc::clone(&hotkeys_requested),
-            hotkeys_registered: false,
+            shutdown_requested,
+            hotkeys_registered: Cell::new(false),
+            hicon,
+            icon_owned,
         });
         let ctx_ptr = Box::into_raw(ctx);
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
         }
 
-        let nid = make_nid(hwnd);
+        let nid = make_nid(hwnd, hicon);
         let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
 
         let want_hk = hotkeys_requested.load(Ordering::Acquire);
         let warnings = apply_hotkeys(hwnd, want_hk);
         unsafe {
-            (*ctx_ptr).hotkeys_registered = want_hk;
+            (*ctx_ptr).hotkeys_registered.set(want_hk);
         }
+        // Cache registered wakeup message ID on the tray thread before signaling ready.
+        let _ = wm_show_existing();
 
         let _ = ready_tx.send(Ok((hwnd.0 as isize, warnings)));
 
         let mut msg = MSG::default();
-        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        loop {
+            let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
+            if ret <= 0 {
+                break;
+            }
             unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -366,13 +436,16 @@ mod imp {
 
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            drop(Box::from_raw(ctx_ptr));
+            let ctx = Box::from_raw(ctx_ptr);
+            if ctx.icon_owned && !ctx.hicon.is_invalid() {
+                let _ = DestroyIcon(ctx.hicon);
+            }
         }
         Ok(())
     }
 
-    fn show_context_menu(hwnd: HWND, ctx: &TrayContext) {
-        let snap = ctx.state.lock().map(|g| g.clone()).unwrap_or_default();
+    fn show_context_menu(hwnd: HWND, tx: Sender<TrayCommand>, state: Arc<Mutex<TrayMenuState>>) {
+        let snap = state.lock().map(|g| g.clone()).unwrap_or_default();
         let ru = snap.lang_ru;
         let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
             return;
@@ -465,15 +538,15 @@ mod imp {
 
         let cmd = chosen.0 as usize;
         match cmd {
-            CMD_SHOW_HIDE => { let _ = ctx.tx.send(TrayCommand::ToggleWindow); }
-            CMD_OUT_SPK => { let _ = ctx.tx.send(TrayCommand::SetOutput(OutputMode::Speakers)); }
-            CMD_OUT_HP => { let _ = ctx.tx.send(TrayCommand::SetOutput(OutputMode::Headphones)); }
-            CMD_DIRECT => { let _ = ctx.tx.send(TrayCommand::ToggleDirectMode); }
-            CMD_SCOUT => { let _ = ctx.tx.send(TrayCommand::ToggleScout); }
-            CMD_MUTE => { let _ = ctx.tx.send(TrayCommand::ToggleMute); }
-            CMD_QUIT => { let _ = ctx.tx.send(TrayCommand::Quit); }
+            CMD_SHOW_HIDE => { let _ = tx.send(TrayCommand::ToggleWindow); }
+            CMD_OUT_SPK => { let _ = tx.send(TrayCommand::SetOutput(OutputMode::Speakers)); }
+            CMD_OUT_HP => { let _ = tx.send(TrayCommand::SetOutput(OutputMode::Headphones)); }
+            CMD_DIRECT => { let _ = tx.send(TrayCommand::ToggleDirectMode); }
+            CMD_SCOUT => { let _ = tx.send(TrayCommand::ToggleScout); }
+            CMD_MUTE => { let _ = tx.send(TrayCommand::ToggleMute); }
+            CMD_QUIT => { let _ = tx.send(TrayCommand::Quit); }
             c if c >= CMD_PROFILE_BASE && c < CMD_PROFILE_BASE + 8 => {
-                let _ = ctx.tx.send(TrayCommand::ApplyProfileIndex(c - CMD_PROFILE_BASE));
+                let _ = tx.send(TrayCommand::ApplyProfileIndex(c - CMD_PROFILE_BASE));
             }
             _ => {}
         }
@@ -485,9 +558,14 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut TrayContext;
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TrayContext;
         if !ptr.is_null() {
-            let ctx = unsafe { &mut *ptr };
+            let ctx = unsafe { &*ptr };
+            let show_msg = wm_show_existing();
+            if show_msg != 0 && msg == show_msg {
+                let _ = ctx.tx.send(TrayCommand::ShowWindow);
+                return LRESULT(0);
+            }
             match msg {
                 WM_TRAY_ICON => {
                     let evt = (lparam.0 & 0xFFFF) as u32;
@@ -495,7 +573,9 @@ mod imp {
                         WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
                             let _ = ctx.tx.send(TrayCommand::ToggleWindow);
                         }
-                        WM_RBUTTONUP => show_context_menu(hwnd, ctx),
+                        WM_RBUTTONUP => {
+                            show_context_menu(hwnd, ctx.tx.clone(), Arc::clone(&ctx.state));
+                        }
                         _ => {}
                     }
                     return LRESULT(0);
@@ -512,19 +592,23 @@ mod imp {
                     }
                     return LRESULT(0);
                 }
-                WM_SHOW_EXISTING => {
-                    let _ = ctx.tx.send(TrayCommand::ShowWindow);
-                    return LRESULT(0);
-                }
                 WM_RELOAD_HOTKEYS => {
                     let enable = ctx.hotkeys_requested.load(Ordering::Acquire);
                     let _ = apply_hotkeys(hwnd, enable);
-                    ctx.hotkeys_registered = enable;
+                    ctx.hotkeys_registered.set(enable);
                     return LRESULT(0);
                 }
                 WM_CLOSE => {
+                    if !ctx.shutdown_requested.load(Ordering::Acquire) {
+                        return LRESULT(0);
+                    }
                     let _ = apply_hotkeys(hwnd, false);
-                    let nid = make_nid(hwnd);
+                    let nid = NOTIFYICONDATAW {
+                        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                        hWnd: hwnd,
+                        uID: 1,
+                        ..Default::default()
+                    };
                     unsafe {
                         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
                         let _ = DestroyWindow(hwnd);

@@ -195,13 +195,13 @@ impl SbxWinApp {
             .active_profile_id
             .as_deref()
             .and_then(|id| profiles.iter().position(|p| p.id.eq_ignore_ascii_case(id)))
-            .or_else(|| if profiles.is_empty() { None } else { Some(0) });
+            .or(if profiles.is_empty() { None } else { Some(0) });
 
         let eq_presets = load_available_eq_presets();
         let selected_eq_preset_idx = eq_presets
             .iter()
             .position(|p| p.id.eq_ignore_ascii_case("Flat"))
-            .or_else(|| if eq_presets.is_empty() { None } else { Some(0) });
+            .or(if eq_presets.is_empty() { None } else { Some(0) });
         let available_qualities = backend.supported_qualities();
 
         let initial_tray_state = TrayMenuState {
@@ -481,6 +481,12 @@ impl SbxWinApp {
                 while let Some(cmd) = self.tray.as_ref().and_then(|t| t.try_recv()) {
                     tasks.push(self.handle_tray_command(cmd));
                 }
+                if self.tray.as_ref().is_some_and(|t| !t.is_alive()) {
+                    self.tray.take();
+                    if self.window_hidden {
+                        tasks.push(self.set_window_visible(true));
+                    }
+                }
                 let debounce_ok = self
                     .last_local_write
                     .map(|t| t.elapsed() >= Duration::from_millis(250))
@@ -628,16 +634,73 @@ impl SbxWinApp {
             Message::NewProfileNameChanged(s) => self.new_profile_name = s,
             Message::SaveCustomProfile => {
                 let raw_name = self.new_profile_name.trim();
-                if raw_name.is_empty() {
+                let safe_id: String = raw_name
+                    .chars()
+                    .take(64)
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect::<String>()
+                    .trim_matches('_')
+                    .to_string();
+                let is_reserved = matches!(
+                    safe_id.to_ascii_uppercase().as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                );
+                if raw_name.is_empty() || safe_id.is_empty() {
                     self.last_error = Some(
-                        self.tr("Введите имя профиля.", "Enter a profile name.")
-                            .to_string(),
+                        self.tr(
+                            "Введите корректное имя профиля (латиница, цифры, '-' или '_').",
+                            "Enter a valid profile name (letters, digits, '-' or '_').",
+                        )
+                        .to_string(),
+                    );
+                } else if is_reserved {
+                    self.last_error = Some(
+                        self.tr(
+                            "Это имя зарезервировано системой Windows.",
+                            "That profile name is reserved by Windows.",
+                        )
+                        .to_string(),
+                    );
+                } else if self
+                    .profiles
+                    .iter()
+                    .any(|p| p.id.eq_ignore_ascii_case(&safe_id) && p.name != raw_name)
+                {
+                    self.last_error = Some(
+                        self.tr(
+                            "Конфликт имени файла профиля — выберите другое имя.",
+                            "Profile filename collision — choose a different name.",
+                        )
+                        .to_string(),
                     );
                 } else {
-                    let safe_id: String = raw_name
-                        .chars()
-                        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-                        .collect();
                     let profile = CreativeProfile::from_sbx(&safe_id, raw_name, &self.state.sbx);
                     let path = user_profiles_dir().join(format!("{safe_id}.json"));
                     match save_profile(&path, &profile) {
@@ -1169,31 +1232,22 @@ impl SbxWinApp {
         col.into()
     }
 
-    fn effect_row<'a>(
-        &self,
-        pal: Palette,
-        label: &'a str,
-        enabled: bool,
-        value: f32,
-        locked: bool,
-        on_toggle: fn(bool) -> Message,
-        on_slide: fn(f32) -> Message,
-    ) -> Element<'a, Message> {
-        let pct = format!("{}%", (value * 100.0).round() as u32);
-        let toggle_el = toggler(enabled)
+    fn effect_row<'a>(&self, pal: Palette, spec: EffectRowSpec<'a>, locked: bool) -> Element<'a, Message> {
+        let pct = format!("{}%", (spec.value * 100.0).round() as u32);
+        let toggle_el = toggler(spec.enabled)
             .size(18)
-            .on_toggle_maybe(if locked { None } else { Some(on_toggle) });
+            .on_toggle_maybe(if locked { None } else { Some(spec.on_toggle) });
         let ctrl: Element<'a, Message> = if locked {
-            progress_bar(0.0..=1.0, value).length(Length::Fill).girth(8).into()
+            progress_bar(0.0..=1.0, spec.value).length(Length::Fill).girth(8).into()
         } else {
-            slider(0.0..=1.0, value, on_slide)
+            slider(0.0..=1.0, spec.value, spec.on_slide)
                 .step(0.01_f32)
                 .on_release(Message::CommitSbx)
                 .into()
         };
         row![
             toggle_el,
-            text(label)
+            text(spec.label)
                 .size(13)
                 .color(if locked { pal.text_muted } else { pal.text_primary })
                 .width(140),
@@ -1368,30 +1422,36 @@ impl SbxWinApp {
                 text("SBX Acoustic Engine").size(15).color(pal.text_primary),
                 self.effect_row(
                     pal,
-                    "Surround",
-                    s.surround_enabled,
-                    s.surround_level,
+                    EffectRowSpec {
+                        label: "Surround",
+                        enabled: s.surround_enabled,
+                        value: s.surround_level,
+                        on_toggle: Message::SurroundToggled,
+                        on_slide: Message::SurroundLevel,
+                    },
                     locked,
-                    Message::SurroundToggled,
-                    Message::SurroundLevel,
                 ),
                 self.effect_row(
                     pal,
-                    "Crystalizer",
-                    s.crystalizer_enabled,
-                    s.crystalizer_level,
+                    EffectRowSpec {
+                        label: "Crystalizer",
+                        enabled: s.crystalizer_enabled,
+                        value: s.crystalizer_level,
+                        on_toggle: Message::CrystalizerToggled,
+                        on_slide: Message::CrystalizerLevel,
+                    },
                     locked,
-                    Message::CrystalizerToggled,
-                    Message::CrystalizerLevel,
                 ),
                 self.effect_row(
                     pal,
-                    "Bass (X-Bass)",
-                    s.bass_enabled,
-                    s.bass_level,
+                    EffectRowSpec {
+                        label: "Bass (X-Bass)",
+                        enabled: s.bass_enabled,
+                        value: s.bass_level,
+                        on_toggle: Message::BassToggled,
+                        on_slide: Message::BassLevel,
+                    },
                     locked,
-                    Message::BassToggled,
-                    Message::BassLevel,
                 ),
                 row![
                     Space::new().width(188),
@@ -1408,12 +1468,14 @@ impl SbxWinApp {
                 .align_y(Alignment::Center),
                 self.effect_row(
                     pal,
-                    "Smart Volume",
-                    s.svm_enabled,
-                    s.svm_level,
+                    EffectRowSpec {
+                        label: "Smart Volume",
+                        enabled: s.svm_enabled,
+                        value: s.svm_level,
+                        on_toggle: Message::SvmToggled,
+                        on_slide: Message::SvmLevel,
+                    },
                     locked,
-                    Message::SvmToggled,
-                    Message::SvmLevel,
                 ),
                 if !locked {
                     container(svm_modes).padding([0, 0]).into()
@@ -1422,12 +1484,14 @@ impl SbxWinApp {
                 },
                 self.effect_row(
                     pal,
-                    "Dialog+",
-                    s.dialog_plus_enabled,
-                    s.dialog_plus_level,
+                    EffectRowSpec {
+                        label: "Dialog+",
+                        enabled: s.dialog_plus_enabled,
+                        value: s.dialog_plus_level,
+                        on_toggle: Message::DialogPlusToggled,
+                        on_slide: Message::DialogPlusLevel,
+                    },
                     locked,
-                    Message::DialogPlusToggled,
-                    Message::DialogPlusLevel,
                 ),
             ]
             .spacing(10),
@@ -1756,6 +1820,14 @@ impl SbxWinApp {
         )]
         .into()
     }
+}
+
+struct EffectRowSpec<'a> {
+    label: &'a str,
+    enabled: bool,
+    value: f32,
+    on_toggle: fn(bool) -> Message,
+    on_slide: fn(f32) -> Message,
 }
 
 /// Inline clipped selector drawer (2-column scrollable grid + search filter).

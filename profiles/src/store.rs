@@ -1,10 +1,72 @@
 //! Disk loading/saving for user profiles and read-only discovery of Creative AE-7 presets.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::schema::{CreativeEqPreset, CreativeProfile};
+
+/// Upper bound on any single profile, preset, or settings JSON file (1 MiB).
+pub const MAX_JSON_BYTES: u64 = 1024 * 1024;
+/// Upper bound on JSON files loaded per directory scan.
+pub const MAX_FILES_PER_DIR: usize = 256;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Read a regular, non-symlink JSON file with a strict size limit (protects against FIFO/OOM).
+pub fn read_json_bounded(path: &Path) -> io::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "path is not a regular file",
+        ));
+    }
+    if meta.len() > MAX_JSON_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds maximum allowed JSON size",
+        ));
+    }
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::with_capacity(meta.len().min(MAX_JSON_BYTES) as usize);
+    file.take(MAX_JSON_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_JSON_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds maximum allowed JSON size",
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Atomically write bytes to `path` via a sibling temp file, `sync_all`, and `rename`.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let tmp = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), seq));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
+}
 
 /// App-owned user profiles directory (`%AppData%\sbx-command-win\profiles` or `$XDG_CONFIG_HOME`).
 pub fn user_profiles_dir() -> PathBuf {
@@ -70,18 +132,15 @@ pub fn creative_ae7_eq_dirs() -> Vec<PathBuf> {
 }
 
 pub fn load_profile(path: &Path) -> io::Result<CreativeProfile> {
-    let raw = fs::read_to_string(path)?;
+    let raw = read_json_bounded(path)?;
     serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 pub fn save_profile(path: &Path, profile: &CreativeProfile) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let json = serde_json::to_string_pretty(profile)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    fs::write(path, json)
+    atomic_write(path, json.as_bytes())
 }
 
 pub fn load_profiles_from_dir(dir: &Path) -> Vec<CreativeProfile> {
@@ -89,7 +148,7 @@ pub fn load_profiles_from_dir(dir: &Path) -> Vec<CreativeProfile> {
     let Ok(entries) = fs::read_dir(dir) else {
         return out;
     };
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_FILES_PER_DIR) {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"))
             && let Ok(profile) = load_profile(&path)
@@ -106,10 +165,10 @@ pub fn load_eq_presets_from_dir(dir: &Path) -> Vec<CreativeEqPreset> {
     let Ok(entries) = fs::read_dir(dir) else {
         return out;
     };
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_FILES_PER_DIR) {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"))
-            && let Ok(raw) = fs::read_to_string(&path)
+            && let Ok(raw) = read_json_bounded(&path)
             && let Ok(preset) = serde_json::from_str::<CreativeEqPreset>(raw.trim_start_matches('\u{feff}'))
         {
             out.push(preset);
@@ -187,5 +246,38 @@ mod tests {
         let p2: CreativeProfile = serde_json::from_str(null_name).unwrap();
         assert_eq!(p1.display_name(), "Adventure And Action");
         assert_eq!(p2.display_name(), "FPS");
+    }
+
+    #[test]
+    fn read_json_bounded_rejects_oversized_file() {
+        let dir = std::env::temp_dir().join("sbx_win_profiles_bounded_test");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("huge.json");
+        let huge = vec![b' '; (MAX_JSON_BYTES as usize) + 16];
+        fs::write(&path, &huge).unwrap();
+        assert!(read_json_bounded(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_and_eq_clamps_out_of_range_values() {
+        let p: CreativeProfile = serde_json::from_str(
+            r#"{"Id":"Bad","Settings":[{"Type":0,"Surround":{"Enable":true,"Level":1e38},"Bass":{"Enable":true,"Level":-5.0,"XOver":-1000.0},"SVM":{"Enable":true,"Level":2.0,"Mode":99999}}]}"#,
+        )
+        .unwrap();
+        let sbx = p.to_sbx_settings(OutputMode::Speakers).unwrap();
+        assert_eq!(sbx.surround_level, 1.0);
+        assert_eq!(sbx.bass_level, 0.0);
+        assert_eq!(sbx.bass_xover_hz, 10.0);
+        assert_eq!(sbx.svm_level, 1.0);
+        assert_eq!(sbx.svm_mode, 2);
+
+        let eqp: CreativeEqPreset = serde_json::from_str(
+            r#"{"Id":"BadEq","Settings":[{"Type":"Speaker","PreAmp":999.0,"Bands":[{"Frequency":31,"Value":-999.0}]}]}"#,
+        )
+        .unwrap();
+        let eq = eqp.to_eq_state(OutputMode::Speakers).unwrap();
+        assert_eq!(eq.preamp_db, 12.0);
+        assert_eq!(eq.bands_db[0], -24.0);
     }
 }

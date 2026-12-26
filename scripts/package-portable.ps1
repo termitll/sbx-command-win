@@ -89,7 +89,7 @@ Push-Location $Root
 try {
     if (-not $SkipBuild) {
         Write-Host "==> Building release binary (x86_64-pc-windows-msvc, static CRT)..."
-        cargo build --release --target x86_64-pc-windows-msvc
+        cargo build --release --target x86_64-pc-windows-msvc --locked
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build failed with exit code $LASTEXITCODE"
         }

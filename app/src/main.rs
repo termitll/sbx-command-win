@@ -45,8 +45,15 @@ struct SingleInstanceGuard {
 }
 
 #[cfg(windows)]
+enum SingleInstanceResult {
+    Acquired(SingleInstanceGuard),
+    AlreadyRunning,
+    Failed(windows_core::Error),
+}
+
+#[cfg(windows)]
 impl SingleInstanceGuard {
-    fn acquire() -> Option<Self> {
+    fn acquire() -> SingleInstanceResult {
         use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
         use windows::Win32::System::Threading::CreateMutexW;
         use windows_core::PCWSTR;
@@ -55,14 +62,17 @@ impl SingleInstanceGuard {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-        let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.ok()?;
+        let handle = match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
+            Ok(h) => h,
+            Err(e) => return SingleInstanceResult::Failed(e),
+        };
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             unsafe {
                 let _ = windows::Win32::Foundation::CloseHandle(handle);
             }
-            return None;
+            return SingleInstanceResult::AlreadyRunning;
         }
-        Some(Self { handle })
+        SingleInstanceResult::Acquired(Self { handle })
     }
 
     fn notify_existing_instance() {
@@ -70,6 +80,10 @@ impl SingleInstanceGuard {
         use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
         use windows_core::PCWSTR;
 
+        let msg = tray_hotkeys::wm_show_existing();
+        if msg == 0 {
+            return;
+        }
         let cls: Vec<u16> = tray_hotkeys::TRAY_CLASS_NAME
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -80,12 +94,7 @@ impl SingleInstanceGuard {
             .collect();
         if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr())) } {
             unsafe {
-                let _ = PostMessageW(
-                    Some(hwnd),
-                    tray_hotkeys::WM_SHOW_EXISTING,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+                let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
             }
         }
     }
@@ -101,16 +110,51 @@ impl Drop for SingleInstanceGuard {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let force_mock = args.iter().any(|a| a == "--mock" || a == "--probe-mock");
-    let probe_file = args
-        .windows(2)
-        .find(|w| w[0] == "--probe-file")
-        .map(|w| w[1].clone());
-    let probe_only = probe_file.is_some() || args.iter().any(|a| a == "--probe" || a == "--probe-mock");
-    let start_minimized_arg = args.iter().any(|a| a == "--minimized");
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+        };
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
 
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    let mut force_mock = false;
+    let mut probe_flag = false;
+    let mut probe_file: Option<String> = None;
+    let mut start_minimized_arg = false;
+    let mut show_help = false;
+
+    let mut iter = std::env::args().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--mock" => force_mock = true,
+            "--probe-mock" => {
+                force_mock = true;
+                probe_flag = true;
+            }
+            "--probe" => probe_flag = true,
+            "--probe-file" => {
+                let Some(path) = iter.next() else {
+                    eprintln!("Missing file path after --probe-file");
+                    std::process::exit(1);
+                };
+                if path.starts_with("--") {
+                    eprintln!("Invalid path after --probe-file: {path}");
+                    std::process::exit(1);
+                }
+                probe_file = Some(path);
+            }
+            "--minimized" => start_minimized_arg = true,
+            "-h" | "--help" => show_help = true,
+            other => {
+                eprintln!("Unknown argument: {other}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let probe_only = probe_flag || probe_file.is_some();
+
+    if show_help {
         println!("sbx-command-win {}", env!("CARGO_PKG_VERSION"));
         println!("Usage: sbx-command-win [--mock] [--minimized] [--probe] [--probe-file <path>] [--probe-mock]");
         println!("  --mock               Launch GUI using the simulated AE-7 backend");
@@ -126,7 +170,14 @@ fn main() {
         match backend.probe_report() {
             Ok(report) => {
                 if let Some(path) = probe_file {
-                    if let Err(e) = std::fs::write(&path, &report.text) {
+                    let target = std::path::Path::new(&path);
+                    if let Ok(meta) = std::fs::symlink_metadata(target)
+                        && (!meta.file_type().is_file() || meta.file_type().is_symlink())
+                    {
+                        eprintln!("Refusing to overwrite non-regular file or symlink: {path}");
+                        std::process::exit(1);
+                    }
+                    if let Err(e) = std::fs::write(target, &report.text) {
                         eprintln!("Failed to write probe file {path}: {e}");
                         std::process::exit(1);
                     }
@@ -147,13 +198,17 @@ fn main() {
 
     #[cfg(windows)]
     let _instance_guard = match SingleInstanceGuard::acquire() {
-        Some(g) => g,
-        None => {
+        SingleInstanceResult::Acquired(g) => Some(g),
+        SingleInstanceResult::AlreadyRunning => {
             if !start_minimized_arg {
                 SingleInstanceGuard::notify_existing_instance();
             }
             eprintln!("sbx-command-win is already running.");
             return;
+        }
+        SingleInstanceResult::Failed(e) => {
+            eprintln!("[sbx-command-win] Single-instance mutex failed ({}); continuing.", e.message());
+            None
         }
     };
 

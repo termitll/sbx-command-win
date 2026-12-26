@@ -341,7 +341,7 @@ pub struct Ae7State {
 impl Default for Ae7State {
     fn default() -> Self {
         Self {
-            endpoint_id: "{0.0.0.00000000}.{9b238073-d4a9-4235-a30e-0a2865078a3f}".to_string(),
+            endpoint_id: "<none>".to_string(),
             endpoint_name: "Speakers (Sound Blaster AE-7)".to_string(),
             driver_version: Some("6.0.105.65".to_string()),
             sound_core_attached: false,

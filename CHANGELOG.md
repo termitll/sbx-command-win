@@ -3,6 +3,23 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- `SEC-01`: Eliminated re-entrant `&mut TrayContext` aliasing UB in `tray_wnd_proc` (shared `&TrayContext`, `Cell<bool>`, cloned `Sender`/`Arc` across `TrackPopupMenu`).
+- `SEC-02`: Hardened `CtxHdC64.dll` loading (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, `GetSystemDirectoryW`, sorted DriverStore fallback skipping symlinks, `WinVerifyTrust` offline Authenticode verification, and `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`).
+- `SEC-03`: Added `null` pointer check, `read_unaligned()`, and `cbSize >= 22` validation in `read_mix_format`; added `checked_mul` and zero-value checks in `compute_pcm_layout`/`build_extensible`.
+- `SEC-04`: Ignored unauthenticated external `WM_CLOSE` in `tray_wnd_proc` (guarded by `shutdown_requested`), added `TrayController::is_alive()` recovery to show hidden windows if the tray exits unexpectedly, distinguished `CreateMutexW` errors from `ERROR_ALREADY_EXISTS` (`SingleInstanceResult`), and switched wakeup IPC to `RegisterWindowMessageW`.
+- `SEC-05`: Added null checks and overflow/underflow-safe `fetch_update` (`checked_add`/`checked_sub` + `abort()`) in `CallbackObject` COM `IUnknown` methods.
+- `SEC-06`: Bounded JSON reads (`read_json_bounded`, 1 MiB, regular non-symlink files only) and directory scans (`MAX_FILES_PER_DIR = 256`) across profiles, EQ presets, and settings.
+- `SEC-07`: Rejected `NaN`/`Inf` floats in `set_param_float_in_ctx` and normalized profile/EQ/driver numeric fields with `finite_clamp`.
+- `SEC-08`: Fixed `GetMessageW` error handling (`ret <= 0`), eliminated `HICON` leaks on tray shutdown (`DestroyIcon`), and added a 5 s timeout on `WinTrayHandle::spawn` readiness wait.
+- `SEC-09`: Added Windows reserved-name/length/collision checks in `SaveCustomProfile`, atomic config/profile writes (`atomic_write`), strict `--probe-file` argument parsing, and symlink overwrite refusal.
+- `SEC-10`: Marked `ComGuard` explicitly `!Send + !Sync` via `PhantomData<*const ()>`.
+- `SEC-11`: Removed `where.exe` lookup from `app/build.rs`, added `--locked` to `scripts/package-portable.ps1`, and pinned `actions/checkout` (`v4.2.2`) and `actions/upload-artifact` (`v4.6.2`) to commit SHAs in CI.
+- `SEC-12`: Removed hardcoded machine endpoint GUID from `core_audio.rs` and `model.rs` and documented `IPolicyConfig` assumptions. (Note: `Win32_Security` in `Cargo.toml` is **retained** because `CreateMutexW` in `windows 0.62.2` requires it.)
+- Resolved all `cargo clippy --workspace --all-targets --locked -- -D warnings` lints.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

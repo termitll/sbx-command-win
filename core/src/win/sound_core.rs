@@ -5,15 +5,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
-use windows::Win32::Foundation::{E_NOINTERFACE, E_POINTER, HMODULE, S_OK};
+use windows::Win32::Foundation::{E_NOINTERFACE, E_POINTER, HMODULE, HWND, S_OK};
+use windows::Win32::Security::WinTrust::{
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+    WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+};
 use windows::Win32::System::Com::IClassFactory;
 use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR};
 
 use crate::backend::{BackendError, BackendResult};
-use crate::keys::com::{CTX_HDC64_DRIVERSTORE_GLOB_HINT, CTX_HDC64_SYSTEM_PATH};
+use crate::keys::com::CTX_HDC64_DRIVERSTORE_GLOB_HINT;
 use crate::model::{EqState, SbxSettings};
 use crate::win::sound_core_abi::{
     CLSID_CT_HDA_MGR, CONTEXT_CURRENT, HARDWARE_INFO_ENDPOINT_ID, ICallback_Vtbl,
@@ -35,23 +41,89 @@ fn to_wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn finite_clamp(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if v.is_finite() { v.clamp(lo, hi) } else { default }
+}
+
+fn system32_dir() -> Option<PathBuf> {
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+}
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.file_type().is_file() && !m.file_type().is_symlink())
+}
+
 fn locate_ctx_hdc64() -> Option<PathBuf> {
-    let sys = PathBuf::from(CTX_HDC64_SYSTEM_PATH);
-    if sys.is_file() {
+    let sys32 = system32_dir()?;
+    let sys = sys32.join("CtxHdC64.dll");
+    if is_regular_non_symlink(&sys) {
         return Some(sys);
     }
-    let repo = Path::new(r"C:\WINDOWS\System32\DriverStore\FileRepository");
+    let repo = sys32.join("DriverStore").join("FileRepository");
     let entries = std::fs::read_dir(repo).ok()?;
+    let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         if name.starts_with(CTX_HDC64_DRIVERSTORE_GLOB_HINT) {
             let candidate = entry.path().join("AMD64").join("CtxHdC64.dll");
-            if candidate.is_file() {
-                return Some(candidate);
+            if is_regular_non_symlink(&candidate) {
+                candidates.push((name, candidate));
             }
         }
     }
-    None
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, p)| p)
+}
+
+fn verify_authenticode_signature(path: &Path) -> BackendResult<()> {
+    let wide = to_wide_z(&path.to_string_lossy());
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: core::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(wide.as_ptr()),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: core::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut data as *mut _ as *mut c_void,
+        )
+    };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut data as *mut _ as *mut c_void,
+        );
+    }
+    if status != 0 {
+        return Err(BackendError::ComFailure {
+            context: "WinVerifyTrust(CtxHdC64.dll)",
+            hresult: status,
+            detail: format!("Refusing to load unsigned or untrusted DLL: {}", path.display()),
+        });
+    }
+    Ok(())
 }
 
 fn ensure_module_loaded() -> BackendResult<(HMODULE, PathBuf)> {
@@ -59,8 +131,10 @@ fn ensure_module_loaded() -> BackendResult<(HMODULE, PathBuf)> {
         let path = locate_ctx_hdc64().ok_or_else(|| {
             BackendError::DeviceNotFound("CtxHdC64.dll not found in System32 or DriverStore".to_string())
         })?;
+        verify_authenticode_signature(&path)?;
         let wide = to_wide_z(&path.to_string_lossy());
-        let hmod = unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_WITH_ALTERED_SEARCH_PATH) }
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        let hmod = unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, flags) }
             .map_err(|e| BackendError::ComFailure {
                 context: "LoadLibraryExW(CtxHdC64.dll)",
                 hresult: e.code().0,
@@ -338,13 +412,20 @@ impl SoundCoreClient {
         param_id: u32,
         value: f32,
     ) -> BackendResult<()> {
+        if !value.is_finite() {
+            return Err(BackendError::InvalidArgument(format!(
+                "non-finite float value for feat=0x{feature_id:08X} param={param_id}"
+            )));
+        }
         let info = self.get_param_info(ctx, feature_id, param_id)?;
         let min_v = info.min_val.as_f32();
         let max_v = info.max_val.as_f32();
         let clamped = if min_v.is_finite() && max_v.is_finite() && max_v >= min_v {
             value.clamp(min_v, max_v)
         } else {
-            value
+            return Err(BackendError::InvalidArgument(format!(
+                "driver reported invalid float range for feat=0x{feature_id:08X} param={param_id}"
+            )));
         };
         let val = StParamValue::from_float(clamped);
         self.validate_param_value(ctx, feature_id, param_id, val)?;
@@ -391,28 +472,28 @@ impl SoundCoreClient {
             sbx.surround_enabled = v.as_bool();
         }
         if let Ok(v) = self.get_param_value(ctx, feature::CMSS3D, param_surround::LEVEL) {
-            sbx.surround_level = v.as_f32().clamp(0.0, 1.0);
+            sbx.surround_level = finite_clamp(v.as_f32(), 0.0, 1.0, sbx.surround_level);
         }
         if let Ok(v) = self.get_param_value(ctx, feature::CRYSTALIZER, param_crystalizer::ENABLE) {
             sbx.crystalizer_enabled = v.as_bool();
         }
         if let Ok(v) = self.get_param_value(ctx, feature::CRYSTALIZER, param_crystalizer::LEVEL) {
-            sbx.crystalizer_level = v.as_f32().clamp(0.0, 1.0);
+            sbx.crystalizer_level = finite_clamp(v.as_f32(), 0.0, 1.0, sbx.crystalizer_level);
         }
         if let Ok(v) = self.get_param_value(ctx, feature::XBASS, param_xbass::ENABLE) {
             sbx.bass_enabled = v.as_bool();
         }
         if let Ok(v) = self.get_param_value(ctx, feature::XBASS, param_xbass::STRENGTH) {
-            sbx.bass_level = v.as_f32().clamp(0.0, 1.0);
+            sbx.bass_level = finite_clamp(v.as_f32(), 0.0, 1.0, sbx.bass_level);
         }
         if let Ok(v) = self.get_param_value(ctx, feature::XBASS, param_xbass::FREQ_HZ) {
-            sbx.bass_xover_hz = v.as_f32().clamp(10.0, 1000.0);
+            sbx.bass_xover_hz = finite_clamp(v.as_f32(), 10.0, 1000.0, sbx.bass_xover_hz);
         }
         if let Ok(v) = self.get_param_value(ctx, feature::SMART_VOLUME, param_smart_vol::ENABLE) {
             sbx.svm_enabled = v.as_bool();
         }
         if let Ok(v) = self.get_param_value(ctx, feature::SMART_VOLUME, param_smart_vol::STRENGTH) {
-            sbx.svm_level = v.as_f32().clamp(0.0, 1.0);
+            sbx.svm_level = finite_clamp(v.as_f32(), 0.0, 1.0, sbx.svm_level);
         }
         if let Ok(v) = self.get_param_value(ctx, feature::SMART_VOLUME, param_smart_vol::MODE) {
             sbx.svm_mode = v.as_u32().min(2);
@@ -421,7 +502,7 @@ impl SoundCoreClient {
             sbx.dialog_plus_enabled = v.as_bool();
         }
         if let Ok(v) = self.get_param_value(ctx, feature::DIALOG_PLUS, param_dialog_plus::STRENGTH) {
-            sbx.dialog_plus_level = v.as_f32().clamp(0.0, 1.0);
+            sbx.dialog_plus_level = finite_clamp(v.as_f32(), 0.0, 1.0, sbx.dialog_plus_level);
         }
         sbx
     }
@@ -504,11 +585,11 @@ impl SoundCoreClient {
             eq.enabled = v.as_bool();
         }
         if let Ok(v) = self.get_param_value(ctx, feature::GRAPHIC_EQ, param_eq::PREAMP_GAIN) {
-            eq.preamp_db = v.as_f32().clamp(-12.0, 12.0);
+            eq.preamp_db = finite_clamp(v.as_f32(), -12.0, 12.0, 0.0);
         }
         for (i, slot) in eq.bands_db.iter_mut().enumerate() {
             if let Ok(v) = self.get_param_value(ctx, feature::GRAPHIC_EQ, param_eq::BAND0_GAIN + i as u32) {
-                *slot = v.as_f32().clamp(-24.0, 24.0);
+                *slot = finite_clamp(v.as_f32(), -24.0, 24.0, 0.0);
             }
         }
         eq
@@ -709,7 +790,7 @@ unsafe extern "system" fn cb_query_interface(
     iid: *const GUID,
     interface: *mut *mut c_void,
 ) -> HRESULT {
-    if interface.is_null() || iid.is_null() {
+    if this.is_null() || interface.is_null() || iid.is_null() {
         return E_POINTER;
     }
     let requested = unsafe { *iid };
@@ -726,13 +807,25 @@ unsafe extern "system" fn cb_query_interface(
 }
 
 unsafe extern "system" fn cb_add_ref(this: *mut c_void) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
     let obj = unsafe { &*(this as *const CallbackObject) };
-    obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+    obj.ref_count
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+        .map(|prev| prev + 1)
+        .unwrap_or_else(|_| std::process::abort())
 }
 
 unsafe extern "system" fn cb_release(this: *mut c_void) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
     let obj = unsafe { &*(this as *const CallbackObject) };
-    let prev = obj.ref_count.fetch_sub(1, Ordering::Release);
+    let prev = obj
+        .ref_count
+        .fetch_update(Ordering::Release, Ordering::Relaxed, |c| c.checked_sub(1))
+        .unwrap_or_else(|_| std::process::abort());
     if prev == 1 {
         fence(Ordering::Acquire);
         unsafe {
@@ -743,6 +836,9 @@ unsafe extern "system" fn cb_release(this: *mut c_void) -> u32 {
 }
 
 unsafe extern "system" fn cb_event_callback(this: *mut c_void, _info: StEventInfo) -> HRESULT {
+    if this.is_null() {
+        return E_POINTER;
+    }
     let obj = unsafe { &*(this as *const CallbackObject) };
     obj.dirty.store(true, Ordering::Release);
     S_OK

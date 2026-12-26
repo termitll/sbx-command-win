@@ -22,6 +22,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows_core::{GUID, HRESULT, IUnknown_Vtbl, Interface, PCWSTR};
 
 use core::ffi::c_void;
+use core::marker::PhantomData;
 
 use crate::backend::{BackendError, BackendResult};
 use crate::keys::hw_ids::FRIENDLY_NAME_MARKER;
@@ -36,6 +37,7 @@ const PKEY_AUDIO_ENGINE_DEVICE_FORMAT: PROPERTYKEY = PROPERTYKEY {
 /// `CPolicyConfigClient` CLSID (`{870af99c-171d-4f9e-af0d-e63df40c2bc9}`).
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870a_f99c_171d_4f9e_af0d_e63df40c2bc9);
 /// `IPolicyConfig` IID (`{f8679f50-850a-41cf-9c72-430f290290c8}`).
+/// Note: undocumented Windows internal interface verified on Windows 11 26H2 (`26300.10253`).
 const IID_IPOLICY_CONFIG: GUID = GUID::from_u128(0xf867_9f50_850a_41cf_9c72_430f290290c8);
 
 #[repr(C)]
@@ -70,6 +72,26 @@ struct IPolicyConfig_Vtbl {
 #[repr(C, align(4))]
 struct AlignedWaveFormat(WAVEFORMATEXTENSIBLE);
 
+fn compute_pcm_layout(
+    channels: u16,
+    sample_rate_hz: u32,
+    container_bits: u16,
+) -> BackendResult<(u16, u32)> {
+    let bytes_per_sample = container_bits / 8;
+    if channels == 0 || sample_rate_hz == 0 || bytes_per_sample == 0 {
+        return Err(BackendError::InvalidArgument(
+            "Invalid audio format parameters (zero channels, rate, or bit depth)".to_string(),
+        ));
+    }
+    let block_align = channels
+        .checked_mul(bytes_per_sample)
+        .ok_or_else(|| BackendError::InvalidArgument("block_align overflow".to_string()))?;
+    let avg_bytes = sample_rate_hz
+        .checked_mul(u32::from(block_align))
+        .ok_or_else(|| BackendError::InvalidArgument("avg_bytes overflow".to_string()))?;
+    Ok((block_align, avg_bytes))
+}
+
 fn build_extensible(
     channels: u16,
     sample_rate_hz: u32,
@@ -77,10 +99,9 @@ fn build_extensible(
     valid_bits: u16,
     channel_mask: u32,
     sub_format: GUID,
-) -> AlignedWaveFormat {
-    let block_align = channels * (container_bits / 8);
-    let avg_bytes = sample_rate_hz * (block_align as u32);
-    AlignedWaveFormat(WAVEFORMATEXTENSIBLE {
+) -> BackendResult<AlignedWaveFormat> {
+    let (block_align, avg_bytes) = compute_pcm_layout(channels, sample_rate_hz, container_bits)?;
+    Ok(AlignedWaveFormat(WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
             nChannels: channels,
@@ -95,7 +116,7 @@ fn build_extensible(
         },
         dwChannelMask: channel_mask,
         SubFormat: sub_format,
-    })
+    }))
 }
 
 fn build_pcm_extensible(
@@ -103,7 +124,7 @@ fn build_pcm_extensible(
     sample_rate_hz: u32,
     valid_bits: u16,
     channel_mask: u32,
-) -> AlignedWaveFormat {
+) -> BackendResult<AlignedWaveFormat> {
     let container_bits = if valid_bits <= 16 { 16 } else { 32 };
     build_extensible(
         channels,
@@ -119,7 +140,7 @@ fn build_float_extensible(
     channels: u16,
     sample_rate_hz: u32,
     channel_mask: u32,
-) -> AlignedWaveFormat {
+) -> BackendResult<AlignedWaveFormat> {
     build_extensible(
         channels,
         sample_rate_hz,
@@ -130,9 +151,11 @@ fn build_float_extensible(
     )
 }
 
-/// Thread-scoped COM apartment guard (`STA`). Safe if COM was already initialized.
+/// Thread-scoped COM apartment guard (`STA`). `!Send + !Sync` so `CoUninitialize` always runs
+/// on the same thread that called `CoInitializeEx`.
 pub struct ComGuard {
     should_uninit: bool,
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl ComGuard {
@@ -141,6 +164,7 @@ impl ComGuard {
         // S_OK (0) or S_FALSE (1) -> pair with CoUninitialize; RPC_E_CHANGED_MODE -> leave alone.
         Self {
             should_uninit: hr.0 == 0 || hr.0 == 1,
+            _not_send_sync: PhantomData,
         }
     }
 }
@@ -236,10 +260,7 @@ pub fn find_ae7_endpoint() -> BackendResult<CoreAudioEndpoint> {
             .and_then(|s| read_prop_string(s, &PKEY_DeviceInterface_FriendlyName))
             .unwrap_or_default();
 
-        if friendly.contains(FRIENDLY_NAME_MARKER)
-            || adapter.contains(FRIENDLY_NAME_MARKER)
-            || id.to_ascii_lowercase().contains("9b238073-d4a9-4235-a30e-0a2865078a3f")
-        {
+        if friendly.contains(FRIENDLY_NAME_MARKER) || adapter.contains(FRIENDLY_NAME_MARKER) {
             return Ok(CoreAudioEndpoint {
                 is_default_render: default_id.as_deref() == Some(id.as_str()),
                 id,
@@ -271,32 +292,39 @@ impl CoreAudioEndpoint {
             hresult: e.code().0,
             detail: e.message(),
         })?;
-        let out = unsafe {
-            let wf = &*wf_ptr;
-            if wf.wFormatTag as u32 == WAVE_FORMAT_EXTENSIBLE {
-                let wfe_ptr = wf_ptr as *const WAVEFORMATEXTENSIBLE;
-                let sub_format = core::ptr::addr_of!((*wfe_ptr).SubFormat).read_unaligned();
-                let valid_bits = core::ptr::addr_of!((*wfe_ptr).Samples).read_unaligned().wValidBitsPerSample;
-                let channel_mask = core::ptr::addr_of!((*wfe_ptr).dwChannelMask).read_unaligned();
-                let is_float = sub_format == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-                let _is_pcm = sub_format == KSDATAFORMAT_SUBTYPE_PCM;
-                MixFormat {
-                    channels: wf.nChannels,
-                    sample_rate_hz: wf.nSamplesPerSec,
-                    bits_per_sample: wf.wBitsPerSample,
-                    valid_bits_per_sample: valid_bits,
-                    channel_mask,
-                    is_float,
-                }
-            } else {
-                MixFormat {
-                    channels: wf.nChannels,
-                    sample_rate_hz: wf.nSamplesPerSec,
-                    bits_per_sample: wf.wBitsPerSample,
-                    valid_bits_per_sample: wf.wBitsPerSample,
-                    channel_mask: if wf.nChannels == 2 { 0x03 } else { 0 },
-                    is_float: wf.wFormatTag == 3,
-                }
+        if wf_ptr.is_null() {
+            return Err(BackendError::ComFailure {
+                context: "IAudioClient::GetMixFormat",
+                hresult: -2147467261, // E_POINTER
+                detail: "GetMixFormat returned null pointer".to_string(),
+            });
+        }
+        let wf = unsafe { wf_ptr.read_unaligned() };
+        let out = if wf.wFormatTag as u32 == WAVE_FORMAT_EXTENSIBLE && wf.cbSize >= 22 {
+            let wfe_ptr = wf_ptr as *const WAVEFORMATEXTENSIBLE;
+            let sub_format = unsafe { core::ptr::addr_of!((*wfe_ptr).SubFormat).read_unaligned() };
+            let valid_bits = unsafe {
+                core::ptr::addr_of!((*wfe_ptr).Samples)
+                    .read_unaligned()
+                    .wValidBitsPerSample
+            };
+            let channel_mask = unsafe { core::ptr::addr_of!((*wfe_ptr).dwChannelMask).read_unaligned() };
+            MixFormat {
+                channels: wf.nChannels,
+                sample_rate_hz: wf.nSamplesPerSec,
+                bits_per_sample: wf.wBitsPerSample,
+                valid_bits_per_sample: valid_bits,
+                channel_mask,
+                is_float: sub_format == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+            }
+        } else {
+            MixFormat {
+                channels: wf.nChannels,
+                sample_rate_hz: wf.nSamplesPerSec,
+                bits_per_sample: wf.wBitsPerSample,
+                valid_bits_per_sample: wf.wBitsPerSample,
+                channel_mask: if wf.nChannels == 2 { 0x03 } else { 0 },
+                is_float: wf.wFormatTag == 3,
             }
         };
         unsafe { CoTaskMemFree(Some(wf_ptr as *const _)) };
@@ -404,7 +432,9 @@ impl CoreAudioEndpoint {
         let mut out = Vec::new();
         for bits in AudioQuality::CANDIDATE_BITS {
             for rate in AudioQuality::CANDIDATE_RATES {
-                let wfe = build_pcm_extensible(channels, rate, bits, channel_mask);
+                let Ok(wfe) = build_pcm_extensible(channels, rate, bits, channel_mask) else {
+                    continue;
+                };
                 let wf_ptr = core::ptr::addr_of!(wfe.0) as *const WAVEFORMATEX;
                 let hr = unsafe {
                     client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, wf_ptr, None)
@@ -432,7 +462,8 @@ impl CoreAudioEndpoint {
                     detail: e.message(),
                 }
             })?;
-        let pcm_fmt = build_pcm_extensible(channels, quality.sample_rate_hz, quality.bit_depth, channel_mask);
+        let pcm_fmt =
+            build_pcm_extensible(channels, quality.sample_rate_hz, quality.bit_depth, channel_mask)?;
         let pcm_ptr = core::ptr::addr_of!(pcm_fmt.0) as *const WAVEFORMATEX;
         let hr_sup = unsafe {
             client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, pcm_ptr, None)
@@ -444,7 +475,7 @@ impl CoreAudioEndpoint {
             )));
         }
 
-        let mix_fmt = build_float_extensible(channels, quality.sample_rate_hz, channel_mask);
+        let mix_fmt = build_float_extensible(channels, quality.sample_rate_hz, channel_mask)?;
         let mix_ptr = core::ptr::addr_of!(mix_fmt.0) as *const WAVEFORMATEX;
         let unk: windows_core::IUnknown =
             unsafe { CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) }.map_err(
@@ -501,5 +532,21 @@ impl CoreAudioEndpoint {
             hresult: e.code().0,
             detail: e.message(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_pcm_layout;
+
+    #[test]
+    fn compute_pcm_layout_rejects_zero_and_overflow() {
+        assert_eq!(compute_pcm_layout(2, 384_000, 32).unwrap(), (8, 3_072_000));
+        assert_eq!(compute_pcm_layout(6, 96_000, 16).unwrap(), (12, 1_152_000));
+        assert!(compute_pcm_layout(0, 48_000, 16).is_err());
+        assert!(compute_pcm_layout(2, 0, 16).is_err());
+        assert!(compute_pcm_layout(2, 48_000, 4).is_err());
+        assert!(compute_pcm_layout(u16::MAX, 48_000, 32).is_err());
+        assert!(compute_pcm_layout(3_000, 384_000, 32).is_err());
     }
 }

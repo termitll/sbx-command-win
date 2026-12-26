@@ -7,18 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn find_rc_exe() -> Option<PathBuf> {
-    if let Ok(output) = Command::new("where.exe").arg("rc.exe").output()
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if let Some(first) = stdout.lines().map(str::trim).find(|l| !l.is_empty()) {
-            let p = PathBuf::from(first);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-
+    // Search Windows Kits directly instead of invoking unqualified `where.exe` on `%PATH%`.
     let kits_bin = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
     if let Ok(entries) = fs::read_dir(kits_bin) {
         let mut candidates: Vec<PathBuf> = entries

@@ -1,7 +1,7 @@
 //! Persistent application settings stored under `%AppData%\sbx-command-win\settings.json`.
 
+use sbx_win_profiles::{atomic_write, read_json_bounded};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -63,7 +63,7 @@ pub fn settings_path() -> PathBuf {
 
 pub fn load_settings() -> AppSettings {
     let path = settings_path();
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(raw) = read_json_bounded(&path) else {
         return AppSettings::default();
     };
     serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap_or_default()
@@ -71,10 +71,7 @@ pub fn load_settings() -> AppSettings {
 
 pub fn save_settings(settings: &AppSettings) {
     let path = settings_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(settings) {
-        let _ = fs::write(path, json);
+        let _ = atomic_write(&path, json.as_bytes());
     }
 }
