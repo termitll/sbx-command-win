@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "sbx-command-win"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "iced",
  "sbx-win-core",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "sbx-win-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "windows",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "sbx-win-profiles"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sbx-win-core",
  "serde",
