@@ -18,10 +18,14 @@ use sbx_win_core::{
 use sbx_win_profiles::{CreativeEqPreset, CreativeProfile, save_profile, user_profiles_dir};
 
 use crate::autostart;
+use crate::i18n;
 use crate::icons;
 use crate::platform_ui::{APP_LICENSE, APP_REPO_URL, open_repo_url, pick_save_log_path, redact_sensitive};
 use crate::presets::{load_available_eq_presets, load_available_profiles};
-use crate::settings::{AppSettings, Lang, load_settings, save_settings, settings_path};
+use crate::settings::{
+    AppSettings, Lang, LangPreference, ThemePreference, detect_system_dark, load_settings,
+    save_settings, settings_path,
+};
 use crate::style::{
     Palette, action_button, badge, card, card_hero, chip_button, link_button, meter_bar_style,
     nav_button, pill_button, slider_appearance, styled_toggler, warn_banner,
@@ -50,8 +54,11 @@ enum LogStatus {
 #[derive(Debug, Clone)]
 enum Message {
     SelectTab(NavTab),
-    ToggleTheme,
-    ToggleLang,
+    ToggleThemePicker,
+    SelectTheme(ThemePreference),
+    SystemThemeChanged(iced::theme::Mode),
+    ToggleLangPicker,
+    SelectLang(LangPreference),
     Refresh,
     Tick,
     CloseRequested(window::Id),
@@ -110,6 +117,10 @@ struct SbxWinApp {
     backend: Box<dyn Ae7Backend>,
     state: Ae7State,
     settings: AppSettings,
+    system_dark: Option<bool>,
+    lang: Lang,
+    theme_picker_open: bool,
+    lang_picker_open: bool,
     tray: Option<TrayController>,
     window_hidden: bool,
     tab: NavTab,
@@ -223,8 +234,9 @@ impl SbxWinApp {
             .or(if eq_presets.is_empty() { None } else { Some(0) });
         let available_qualities = backend.supported_qualities();
 
+        let lang = settings.lang.resolve();
         let initial_tray_state = TrayMenuState {
-            lang_ru: settings.lang == Lang::Ru,
+            lang_ru: lang == Lang::Ru,
             output_mode: state.output_mode,
             is_direct: state.direct_mode.is_direct(),
             scout_enabled: state.sbx.scout_enabled,
@@ -243,6 +255,10 @@ impl SbxWinApp {
             backend,
             state,
             settings,
+            system_dark: None,
+            lang,
+            theme_picker_open: false,
+            lang_picker_open: false,
             tray,
             window_hidden,
             tab: NavTab::Sbx,
@@ -266,11 +282,16 @@ impl SbxWinApp {
         }
     }
 
-    fn tr(&self, ru: &'static str, en: &'static str) -> &'static str {
-        match self.settings.lang {
-            Lang::Ru => ru,
-            Lang::En => en,
+    fn is_dark(&self) -> bool {
+        match self.settings.theme {
+            ThemePreference::Dark => true,
+            ThemePreference::Light => false,
+            ThemePreference::System => self.system_dark.unwrap_or_else(detect_system_dark),
         }
+    }
+
+    fn tr(&self, ru: &'static str, en: &'static str) -> &'static str {
+        if self.lang == Lang::Ru { ru } else { en }
     }
 
     fn title(&self) -> String {
@@ -278,7 +299,7 @@ impl SbxWinApp {
     }
 
     fn theme(&self) -> Theme {
-        if self.settings.dark_theme {
+        if self.is_dark() {
             Theme::Dark
         } else {
             Theme::Light
@@ -286,7 +307,7 @@ impl SbxWinApp {
     }
 
     fn window_style(&self, _theme: &Theme) -> iced::theme::Style {
-        let pal = Palette::for_mode(self.settings.dark_theme);
+        let pal = Palette::for_mode(self.is_dark());
         iced::theme::Style {
             background_color: pal.bg,
             text_color: pal.text_primary,
@@ -297,13 +318,14 @@ impl SbxWinApp {
         Subscription::batch(vec![
             Subscription::run(meter_tick_stream),
             window::close_requests().map(Message::CloseRequested),
+            iced::system::theme_changes().map(Message::SystemThemeChanged),
         ])
     }
 
     fn sync_tray(&self) {
         if let Some(tray) = &self.tray {
             tray.update_state(TrayMenuState {
-                lang_ru: self.settings.lang == Lang::Ru,
+                lang_ru: self.lang == Lang::Ru,
                 output_mode: self.state.output_mode,
                 is_direct: self.state.direct_mode.is_direct(),
                 scout_enabled: self.state.sbx.scout_enabled,
@@ -378,7 +400,7 @@ impl SbxWinApp {
                 save_settings(&self.settings);
                 self.status_notice = Some(format!(
                     "{}: {}",
-                    self.tr("Применён профиль", "Applied profile"),
+                    i18n::text(self.lang).sbx_profile_active,
                     profile.display_name()
                 ));
                 self.last_error = None;
@@ -488,15 +510,36 @@ impl SbxWinApp {
             Message::SelectTab(tab) => {
                 self.tab = tab;
             }
-            Message::ToggleTheme => {
-                self.settings.dark_theme = !self.settings.dark_theme;
-                save_settings(&self.settings);
+            Message::ToggleThemePicker => {
+                self.theme_picker_open = !self.theme_picker_open;
+                if self.theme_picker_open {
+                    self.lang_picker_open = false;
+                }
             }
-            Message::ToggleLang => {
-                self.settings.lang = match self.settings.lang {
-                    Lang::Ru => Lang::En,
-                    Lang::En => Lang::Ru,
+            Message::SelectTheme(pref) => {
+                self.settings.theme = pref;
+                self.theme_picker_open = false;
+                save_settings(&self.settings);
+                self.eq_curve_cache.clear();
+            }
+            Message::SystemThemeChanged(mode) => {
+                self.system_dark = match mode {
+                    iced::theme::Mode::Dark => Some(true),
+                    iced::theme::Mode::Light => Some(false),
+                    iced::theme::Mode::None => None,
                 };
+                self.eq_curve_cache.clear();
+            }
+            Message::ToggleLangPicker => {
+                self.lang_picker_open = !self.lang_picker_open;
+                if self.lang_picker_open {
+                    self.theme_picker_open = false;
+                }
+            }
+            Message::SelectLang(pref) => {
+                self.settings.lang = pref;
+                self.lang = pref.resolve();
+                self.lang_picker_open = false;
                 save_settings(&self.settings);
                 self.sync_tray();
             }
@@ -895,81 +938,143 @@ impl SbxWinApp {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let pal = Palette::for_mode(self.settings.dark_theme);
+        let pal = Palette::for_mode(self.is_dark());
+        let t = i18n::text(self.lang);
 
-        // Top Header Bar (matching sbx-command)
-        let header_status = self
-            .last_error
-            .as_deref()
-            .or(self.status_notice.as_deref())
-            .unwrap_or_else(|| self.tr("Готово", "Ready"));
-        let header_status_color = if self.last_error.is_some() {
-            pal.warn_fg
+        // Top Header Bar (matching sbx-command; left side stays empty when no alert/notice)
+        let left_slot: Element<'_, Message> = if let Some(err) = &self.last_error {
+            text(err.as_str()).size(12).color(pal.warn_fg).into()
+        } else if let Some(notice) = &self.status_notice {
+            text(notice.as_str()).size(12).color(pal.text_muted).into()
         } else {
-            pal.text_muted
+            Space::new().width(Length::Fill).into()
+        };
+
+        let cur_theme_lbl = match self.settings.theme {
+            ThemePreference::System => t.theme_system,
+            ThemePreference::Dark => t.theme_dark,
+            ThemePreference::Light => t.theme_light,
+        };
+        let cur_lang_lbl = match self.settings.lang.to_lang() {
+            None => t.lang_system,
+            Some(l) => l.display_name(),
         };
 
         let header = container(
             row![
-                text(header_status)
-                    .size(12)
-                    .color(header_status_color)
-                    .width(Length::FillPortion(2)),
+                container(left_slot).width(Length::FillPortion(2)),
                 column![
                     text("SBX Command").size(13.5).color(pal.text_primary),
-                    text(self.tr(
-                        "Панель управления для Windows 11",
-                        "Control panel for Windows 11",
-                    ))
-                    .size(11)
-                    .color(pal.text_muted),
+                    text(t.app_subtitle).size(11).color(pal.text_muted),
                 ]
                 .align_x(Alignment::Center)
                 .width(Length::FillPortion(3)),
                 row![
                     Space::new().width(Length::Fill),
-                    text(self.tr("Тема", "Theme"))
-                        .size(11.5)
-                        .color(pal.text_muted),
+                    text(t.theme_label).size(11.5).color(pal.text_muted),
                     chip_button(
                         pal,
-                        if self.settings.dark_theme {
-                            self.tr("Тёмная", "Dark")
-                        } else {
-                            self.tr("Светлая", "Light")
-                        },
-                        false,
+                        format!(
+                            "{cur_theme_lbl}  {}",
+                            if self.theme_picker_open { "▲" } else { "▼" }
+                        ),
+                        self.theme_picker_open,
                         true,
-                        Message::ToggleTheme,
+                        Message::ToggleThemePicker,
                     ),
-                    text(self.tr("Язык", "Language"))
-                        .size(11.5)
-                        .color(pal.text_muted),
+                    text(t.lang_label).size(11.5).color(pal.text_muted),
                     chip_button(
                         pal,
-                        if self.settings.lang == Lang::Ru {
-                            "Русский"
-                        } else {
-                            "English"
-                        },
-                        false,
+                        format!(
+                            "{cur_lang_lbl}  {}",
+                            if self.lang_picker_open { "▲" } else { "▼" }
+                        ),
+                        self.lang_picker_open,
                         true,
-                        Message::ToggleLang,
+                        Message::ToggleLangPicker,
                     ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
-                .width(Length::FillPortion(3)),
+                .width(Length::FillPortion(4)),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([8, 14])
+        .padding([8, 16])
         .style(move |_| container::Style {
             background: Some(Background::Color(pal.header_bg)),
             ..Default::default()
         });
+
+        let picker_drawer: Option<Element<'_, Message>> = if self.theme_picker_open {
+            let mut r = row![Space::new().width(Length::Fill)].spacing(8);
+            for pref in ThemePreference::ALL {
+                let lbl = match pref {
+                    ThemePreference::System => t.theme_system,
+                    ThemePreference::Dark => t.theme_dark,
+                    ThemePreference::Light => t.theme_light,
+                };
+                r = r.push(chip_button(
+                    pal,
+                    lbl,
+                    self.settings.theme == pref,
+                    true,
+                    Message::SelectTheme(pref),
+                ));
+            }
+            Some(
+                container(r)
+                    .width(Length::Fill)
+                    .padding([8, 16])
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(pal.card_bg)),
+                        ..Default::default()
+                    })
+                    .into(),
+            )
+        } else if self.lang_picker_open {
+            let mut opts: Vec<(LangPreference, &str)> = Vec::with_capacity(14);
+            opts.push((LangPreference::System, t.lang_system));
+            for l in Lang::ALL {
+                opts.push((LangPreference::from_lang(l), l.display_name()));
+            }
+            let mut grid = column![].spacing(6);
+            for chunk in opts.chunks(5) {
+                let mut r = row![].spacing(6);
+                for &(pref, lbl) in chunk {
+                    r = r.push(
+                        container(chip_button(
+                            pal,
+                            lbl,
+                            self.settings.lang == pref,
+                            true,
+                            Message::SelectLang(pref),
+                        ))
+                        .width(Length::FillPortion(1)),
+                    );
+                }
+                for _ in chunk.len()..5 {
+                    r = r.push(Space::new().width(Length::FillPortion(1)));
+                }
+                grid = grid.push(r);
+            }
+            Some(
+                container(grid)
+                    .width(Length::Fill)
+                    .padding([10, 16])
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(pal.card_bg)),
+                        ..Default::default()
+                    })
+                    .into(),
+            )
+        } else {
+            None
+        };
 
         // Branded Sidebar Device Card (matching sbx-command)
         let (badge_txt, badge_bg, badge_fg) = match self.backend.kind() {
@@ -1034,28 +1139,28 @@ impl SbxWinApp {
                 nav_button(
                     pal,
                     icons::NAV_EQ_SVG,
-                    self.tr("Эквалайзер", "Equalizer"),
+                    t.nav_eq,
                     self.tab == NavTab::Equalizer,
                     Message::SelectTab(NavTab::Equalizer),
                 ),
                 nav_button(
                     pal,
                     icons::NAV_PLAYBACK_SVG,
-                    self.tr("Воспроизведение", "Playback"),
+                    t.nav_playback,
                     self.tab == NavTab::Playback,
                     Message::SelectTab(NavTab::Playback),
                 ),
                 nav_button(
                     pal,
                     icons::NAV_SETTINGS_SVG,
-                    self.tr("Трей и хоткеи", "Tray & Hotkeys"),
+                    t.nav_settings,
                     self.tab == NavTab::Settings,
                     Message::SelectTab(NavTab::Settings),
                 ),
                 nav_button(
                     pal,
                     icons::NAV_ABOUT_SVG,
-                    self.tr("Об приложении", "About"),
+                    t.nav_about,
                     self.tab == NavTab::About,
                     Message::SelectTab(NavTab::About),
                 ),
@@ -1092,19 +1197,19 @@ impl SbxWinApp {
             row![
                 chip_button(
                     pal,
-                    self.tr("Колонки", "Speakers"),
+                    t.footer_speakers,
                     self.state.output_mode == OutputMode::Speakers,
                     true,
                     Message::SetOutput(OutputMode::Speakers),
                 ),
                 chip_button(
                     pal,
-                    self.tr("Наушники", "Headphones"),
+                    t.footer_headphones,
                     self.state.output_mode == OutputMode::Headphones,
                     true,
                     Message::SetOutput(OutputMode::Headphones),
                 ),
-                text("Direct Mode").size(12.5).color(pal.text_primary),
+                text(t.footer_direct_mode).size(12.5).color(pal.text_primary),
                 styled_toggler(
                     pal,
                     self.state.direct_mode.is_direct(),
@@ -1118,7 +1223,7 @@ impl SbxWinApp {
                         })
                     },
                 ),
-                text(self.tr("Мастер", "Master"))
+                text(t.footer_master)
                     .size(12.5)
                     .color(pal.text_primary),
                 styled_toggler(pal, !self.state.muted, true, 20.0, |_| Message::ToggleMute),
@@ -1134,7 +1239,7 @@ impl SbxWinApp {
                         pal.value_fg
                     })
                     .width(Length::Fixed(46.0)),
-                chip_button(pal, self.tr("Обновить", "Refresh"), false, true, Message::Refresh),
+                chip_button(pal, t.footer_sync, false, true, Message::Refresh),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -1168,7 +1273,13 @@ impl SbxWinApp {
             })
         };
 
-        container(column![header, hdivider(), body, hdivider(), footer])
+        let mut root_col = column![header, hdivider()];
+        if let Some(drawer) = picker_drawer {
+            root_col = root_col.push(drawer).push(hdivider());
+        }
+        root_col = root_col.push(body).push(hdivider()).push(footer);
+
+        container(root_col)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| container::Style {
@@ -1328,9 +1439,10 @@ impl SbxWinApp {
         .spacing(8)
         .align_y(Alignment::Center);
         for g in HeadphoneGain::ALL {
-            let label = match self.settings.lang {
-                Lang::Ru => g.label_ru(),
-                Lang::En => g.label_en(),
+            let label = if self.lang == Lang::Ru {
+                g.label_ru()
+            } else {
+                g.label_en()
             };
             gain_row = gain_row.push(pill_button(
                 pal,
@@ -1349,9 +1461,10 @@ impl SbxWinApp {
         .spacing(8)
         .align_y(Alignment::Center);
         for f in DacFilter::ALL {
-            let label = match self.settings.lang {
-                Lang::Ru => f.label_ru(),
-                Lang::En => f.label_en(),
+            let label = if self.lang == Lang::Ru {
+                f.label_ru()
+            } else {
+                f.label_en()
             };
             filter_row = filter_row.push(pill_button(
                 pal,
@@ -1374,19 +1487,13 @@ impl SbxWinApp {
                         .width(180),
                     pill_button(
                         pal,
-                        match self.settings.lang {
-                            Lang::Ru => OutputMode::Speakers.label_ru(),
-                            Lang::En => OutputMode::Speakers.label_en(),
-                        },
+                        i18n::text(self.lang).footer_speakers,
                         self.state.output_mode == OutputMode::Speakers,
                         Message::SetOutput(OutputMode::Speakers),
                     ),
                     pill_button(
                         pal,
-                        match self.settings.lang {
-                            Lang::Ru => OutputMode::Headphones.label_ru(),
-                            Lang::En => OutputMode::Headphones.label_en(),
-                        },
+                        i18n::text(self.lang).footer_headphones,
                         self.state.output_mode == OutputMode::Headphones,
                         Message::SetOutput(OutputMode::Headphones),
                     ),
@@ -1503,20 +1610,21 @@ impl SbxWinApp {
             .iter()
             .map(CreativeProfile::display_name)
             .collect();
+        let t = i18n::text(self.lang);
         let sel_profile = self
             .selected_profile_idx
             .and_then(|i| profile_names.get(i))
             .cloned()
-            .unwrap_or_else(|| self.tr("Выбрать...", "Select...").to_string());
+            .unwrap_or_else(|| t.select.to_string());
 
         let mut profile_card = column![
             row![
-                text(self.tr("Профили SBX", "SBX Profiles"))
+                text(t.sbx_profiles)
                     .size(15)
                     .color(pal.text_primary),
                 Space::new().width(Length::Fill),
                 badge(
-                    format!("{}: {}", self.tr("Доступно", "Loaded"), profile_names.len()),
+                    format!("{}: {}", t.available, profile_names.len()),
                     pal.info_bg,
                     pal.info_fg,
                 ),
@@ -1534,21 +1642,18 @@ impl SbxWinApp {
                 ),
                 action_button(
                     pal,
-                    self.tr("Применить", "Apply"),
+                    t.apply,
                     true,
                     !locked && self.selected_profile_idx.is_some(),
                     Message::ApplySelectedProfile,
                 ),
                 Space::new().width(12),
-                text_input(
-                    self.tr("Имя нового профиля...", "New profile name..."),
-                    &self.new_profile_name,
-                )
-                .on_input(Message::NewProfileNameChanged)
-                .width(Length::Fill),
+                text_input(t.sbx_profile_placeholder, &self.new_profile_name)
+                    .on_input(Message::NewProfileNameChanged)
+                    .width(Length::Fill),
                 action_button(
                     pal,
-                    self.tr("Сохранить", "Save"),
+                    t.sbx_save_profile,
                     false,
                     true,
                     Message::SaveCustomProfile,
@@ -1753,11 +1858,12 @@ impl SbxWinApp {
             .iter()
             .map(CreativeEqPreset::display_name)
             .collect();
+        let t = i18n::text(self.lang);
         let sel_preset = self
             .selected_eq_preset_idx
             .and_then(|i| preset_names.get(i))
             .cloned()
-            .unwrap_or_else(|| self.tr("Выбрать...", "Select...").to_string());
+            .unwrap_or_else(|| t.select.to_string());
 
         let mut eq_top = column![
             row![
@@ -1768,7 +1874,7 @@ impl SbxWinApp {
                     20.0,
                     Message::EqToggled,
                 ),
-                text(self.tr("10-полосный эквалайзер", "10-Band Graphic Equalizer"))
+                text(t.eq_title)
                     .size(15)
                     .color(pal.text_primary),
                 Space::new().width(Length::Fill),
@@ -1783,7 +1889,7 @@ impl SbxWinApp {
                 ),
                 action_button(
                     pal,
-                    self.tr("Применить", "Apply"),
+                    t.apply,
                     true,
                     !locked && self.selected_eq_preset_idx.is_some(),
                     Message::ApplyEqPreset,
@@ -1821,7 +1927,7 @@ impl SbxWinApp {
                         bands_db: self.state.eq.bands_db,
                         preamp_db: self.state.eq.preamp_db,
                         active: self.state.eq.enabled && !locked,
-                        dark: self.settings.dark_theme,
+                        dark: self.is_dark(),
                         cache: &self.eq_curve_cache,
                         _marker: std::marker::PhantomData,
                     }
@@ -1829,7 +1935,7 @@ impl SbxWinApp {
                 )
                 .push(
                     row![
-                        text("Preamp").size(13).color(pal.text_muted).width(70),
+                        text(t.eq_preamp).size(13).color(pal.text_muted).width(100),
                         if locked {
                             Element::from(
                                 progress_bar(-12.0..=12.0, self.state.eq.preamp_db)
@@ -2032,6 +2138,7 @@ impl SbxWinApp {
     }
 
     fn view_about(&self, pal: Palette) -> Element<'_, Message> {
+        let t = i18n::text(self.lang);
         let info_row = |label: &'static str, value: Element<'static, Message>| {
             row![
                 text(label)
@@ -2047,18 +2154,11 @@ impl SbxWinApp {
         let about_card = card_hero(
             pal,
             column![
-                text(self.tr("Об приложении", "About"))
-                    .size(16)
-                    .color(pal.text_primary),
-                text(self.tr(
-                    "Неофициальная нативная панель управления Sound Blaster AE-7 для Windows 11 (Core Audio + CtxHdC64 ISoundCore).",
-                    "Unofficial native Windows 11 control panel for Creative Sound Blaster AE-7 (Core Audio + CtxHdC64 ISoundCore).",
-                ))
-                .size(12.5)
-                .color(pal.text_muted),
+                text(t.about_title).size(16).color(pal.text_primary),
+                text(t.about_desc).size(12.5).color(pal.text_muted),
                 Space::new().height(2),
                 info_row(
-                    self.tr("Версия", "Version"),
+                    t.about_version,
                     badge(
                         format!("v{}", env!("CARGO_PKG_VERSION")),
                         pal.info_bg,
@@ -2066,21 +2166,21 @@ impl SbxWinApp {
                     ),
                 ),
                 info_row(
-                    self.tr("Интерфейс", "Interface"),
+                    t.about_frontend,
                     text("iced 0.14 / tiny-skia (sbx-command-win)")
                         .size(12.5)
                         .color(pal.text_muted)
                         .into(),
                 ),
                 info_row(
-                    self.tr("Лицензия", "License"),
+                    t.about_license,
                     text(APP_LICENSE)
                         .size(12.5)
                         .color(pal.text_muted)
                         .into(),
                 ),
                 info_row(
-                    self.tr("Репозиторий GitHub", "GitHub Repository"),
+                    t.about_repo,
                     link_button(pal, APP_REPO_URL, Message::OpenRepoUrl),
                 ),
             ]
@@ -2088,25 +2188,11 @@ impl SbxWinApp {
         );
 
         let status_text = match &self.log_status {
-            LogStatus::Empty => self
-                .tr(
-                    "Нажмите «Собрать логи» для формирования отчёта диагностики.",
-                    "Click 'Collect Logs' to generate a diagnostic report.",
-                )
-                .to_string(),
-            LogStatus::Ready => self
-                .tr("Отчёт диагностики готов.", "Diagnostic report ready.")
-                .to_string(),
-            LogStatus::Copied => self
-                .tr(
-                    "Отчёт скопирован в буфер обмена.",
-                    "Report copied to clipboard.",
-                )
-                .to_string(),
-            LogStatus::Saved => self
-                .tr("Отчёт сохранён в файл.", "Report saved to file.")
-                .to_string(),
-            LogStatus::Failed(err) => format!("{}: {err}", self.tr("Ошибка", "Error")),
+            LogStatus::Empty => t.logs_status_empty.to_string(),
+            LogStatus::Ready => t.logs_status_ready.to_string(),
+            LogStatus::Copied => t.logs_status_copied.to_string(),
+            LogStatus::Saved => t.logs_status_saved.to_string(),
+            LogStatus::Failed(err) => format!("{}: {err}", t.error_prefix),
         };
 
         let has_logs = !self.probe_text.is_empty();
@@ -2138,40 +2224,18 @@ impl SbxWinApp {
         let logs_card = card(
             pal,
             column![
-                text(self.tr(
-                    "Сборщик логов и диагностики",
-                    "Log & Diagnostics Collector",
-                ))
-                .size(14.5)
-                .color(pal.text_primary),
-                text(self.tr(
-                    "Собирает сведения о Core Audio, эндпоинте, CtxHdC64 ISoundCore и параметрах AE-7 (пути пользователя и имя ПК скрываются для безопасной отправки).",
-                    "Collects Core Audio, endpoint, CtxHdC64 ISoundCore, and AE-7 parameter info (user paths and host name are redacted for safe sharing).",
-                ))
-                .size(12)
-                .color(pal.text_muted),
+                text(t.logs_title).size(14.5).color(pal.text_primary),
+                text(t.logs_desc).size(12).color(pal.text_muted),
                 row![
+                    action_button(pal, t.logs_collect_btn, true, true, Message::CollectLogs),
                     action_button(
                         pal,
-                        self.tr("Собрать логи", "Collect Logs"),
-                        true,
-                        true,
-                        Message::CollectLogs,
-                    ),
-                    action_button(
-                        pal,
-                        self.tr("Сохранить в файл…", "Save to file…"),
+                        t.logs_save_btn,
                         false,
                         has_logs,
                         Message::SaveLogsRequested,
                     ),
-                    action_button(
-                        pal,
-                        self.tr("Копировать", "Copy"),
-                        false,
-                        has_logs,
-                        Message::CopyLogs,
-                    ),
+                    action_button(pal, t.logs_copy_btn, false, has_logs, Message::CopyLogs),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
