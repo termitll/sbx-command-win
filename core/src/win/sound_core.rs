@@ -812,7 +812,7 @@ unsafe extern "system" fn cb_add_ref(this: *mut c_void) -> u32 {
     }
     let obj = unsafe { &*(this as *const CallbackObject) };
     obj.ref_count
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
         .map(|prev| prev + 1)
         .unwrap_or_else(|_| std::process::abort())
 }
@@ -824,7 +824,7 @@ unsafe extern "system" fn cb_release(this: *mut c_void) -> u32 {
     let obj = unsafe { &*(this as *const CallbackObject) };
     let prev = obj
         .ref_count
-        .fetch_update(Ordering::Release, Ordering::Relaxed, |c| c.checked_sub(1))
+        .try_update(Ordering::Release, Ordering::Relaxed, |c| c.checked_sub(1))
         .unwrap_or_else(|_| std::process::abort());
     if prev == 1 {
         fence(Ordering::Acquire);
