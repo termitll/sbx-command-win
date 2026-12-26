@@ -3,6 +3,17 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-27
+
+### Added
+- **Unified `sbx-command` UI shell & styling:** `1120×740` window, dark/light palette tokens, branded `SOUND BLASTER AE-7` sidebar device card with live status badge, monochrome SVG navigation icons with `3 px` crimson active indicator, `2 px` crimson hero card accent strips, crimson sliders/togglers/buttons, and persistent bottom control bar (`Speakers`/`Headphones`, `Direct Mode`, `Master` mute, volume slider, `Refresh`).
+- **`sbx-command`-style About & Log Collector tab:** metadata card (`Version`, `Interface`, `License`, clickable GitHub link via `ShellExecuteW`), interactive diagnostic collector (`Collect Logs`, native `GetSaveFileNameW` save dialog with atomic write & symlink protection, `Copy` via clipboard), and automatic redaction of `USERPROFILE`/`HOME`/`COMPUTERNAME`/`USERNAME`.
+- **Full Theme & 13-language selectors:** `ThemePreference` (`System`/`Dark`/`Light` with Windows `AppsUseLightTheme` detection + live `theme_changes()`) and `LangPreference` (`System` via `LocaleName`/POSIX locale + all 13 `sbx-command` languages: `EN`, `DE`, `ES`, `FR`, `IT`, `ZH-CN`, `ZH-TW`, `JA`, `KO`, `PL`, `RU`, `NL`, `PT-BR`) using clipped inline drawers (no `pick_list` overlay glitches) and automatic migration from legacy `settings.json`.
+
+### Changed
+- Removed static `Ready` / `Готово` text from the left header slot (shown only for active notices or errors) and refined header right-side padding.
+- Reordered navigation to match `sbx-command` (`SBX Acoustic Engine` default landing tab, `Equalizer`, `Playback`, `Tray & Hotkeys`, `About`).
+
 ## [0.1.1] - 2026-12-27
 
 ### Security
