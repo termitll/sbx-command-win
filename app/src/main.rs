@@ -11,6 +11,7 @@
 
 mod app;
 mod autostart;
+mod platform_ui;
 mod presets;
 mod settings;
 mod style;

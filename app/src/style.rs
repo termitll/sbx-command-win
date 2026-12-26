@@ -215,6 +215,87 @@ pub fn meter_bar_style(pal: Palette, peak: f32) -> impl Fn(&iced::Theme) -> prog
     }
 }
 
+pub fn action_button<'a, M: Clone + 'a>(
+    pal: Palette,
+    label: impl Into<String>,
+    primary: bool,
+    enabled: bool,
+    on_press: M,
+) -> Element<'a, M> {
+    button(text(label.into()).size(13))
+        .padding([8, 16])
+        .on_press_maybe(if enabled { Some(on_press) } else { None })
+        .style(move |_, status| {
+            let disabled = matches!(status, button::Status::Disabled);
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let bg = if primary {
+                if disabled {
+                    pal.chip_bg
+                } else if hovered {
+                    pal.accent_hover
+                } else {
+                    pal.accent
+                }
+            } else if disabled {
+                pal.card_bg
+            } else if hovered {
+                pal.chip_hover
+            } else {
+                pal.chip_bg
+            };
+            let fg = if disabled {
+                pal.text_muted
+            } else if primary {
+                Color::WHITE
+            } else {
+                pal.text_primary
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: fg,
+                border: Border {
+                    color: if primary && !disabled {
+                        pal.accent
+                    } else {
+                        pal.border
+                    },
+                    width: 1.0,
+                    radius: border::radius(8.0),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+pub fn link_button<'a, M: Clone + 'a>(
+    pal: Palette,
+    label: impl Into<String>,
+    on_press: M,
+) -> Element<'a, M> {
+    button(text(label.into()).size(12.5))
+        .padding([2, 0])
+        .on_press(on_press)
+        .style(move |_, status| {
+            let fg = if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                pal.text_primary
+            } else {
+                pal.info_fg
+            };
+            button::Style {
+                background: None,
+                text_color: fg,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: border::radius(4.0),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
 pub fn warn_banner<'a, M: 'a>(pal: Palette, msg: impl Into<String>) -> Element<'a, M> {
     container(text(msg.into()).size(12).color(pal.warn_fg))
         .padding([10, 14])

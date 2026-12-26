@@ -7,8 +7,8 @@ use iced::widget::{
     slider, text, text_input, toggler, vertical_slider,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Size, Subscription, Task, Theme,
-    border, window,
+    Alignment, Background, Border, Color, Element, Font, Length, Size, Subscription, Task, Theme,
+    border, clipboard, window,
 };
 
 use sbx_win_core::{
@@ -18,9 +18,13 @@ use sbx_win_core::{
 use sbx_win_profiles::{CreativeEqPreset, CreativeProfile, save_profile, user_profiles_dir};
 
 use crate::autostart;
+use crate::platform_ui::{APP_LICENSE, APP_REPO_URL, open_repo_url, pick_save_log_path, redact_sensitive};
 use crate::presets::{load_available_eq_presets, load_available_profiles};
 use crate::settings::{AppSettings, Lang, load_settings, save_settings, settings_path};
-use crate::style::{Palette, badge, card, meter_bar_style, nav_button, pill_button, warn_banner};
+use crate::style::{
+    Palette, action_button, badge, card, link_button, meter_bar_style, nav_button, pill_button,
+    warn_banner,
+};
 use crate::tray_hotkeys::{HOTKEY_SPECS, TrayCommand, TrayController, TrayMenuState};
 use crate::ui_eq_curve::EqCurveProgram;
 
@@ -30,7 +34,16 @@ enum NavTab {
     Sbx,
     Equalizer,
     Settings,
-    Diagnostics,
+    About,
+}
+
+#[derive(Debug, Clone)]
+enum LogStatus {
+    Empty,
+    Ready,
+    Copied,
+    Saved,
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -85,8 +98,11 @@ enum Message {
     ToggleMinimizeToTray(bool),
     ToggleStartMinimized(bool),
     ToggleHotkeys(bool),
-    // Diagnostics
-    RunProbe,
+    // About & Diagnostics Collector
+    CollectLogs,
+    SaveLogsRequested,
+    CopyLogs,
+    OpenRepoUrl,
 }
 
 struct SbxWinApp {
@@ -99,6 +115,7 @@ struct SbxWinApp {
     last_error: Option<String>,
     status_notice: Option<String>,
     probe_text: String,
+    log_status: LogStatus,
     profiles: Vec<CreativeProfile>,
     selected_profile_idx: Option<usize>,
     profile_picker_open: bool,
@@ -230,6 +247,7 @@ impl SbxWinApp {
             last_error,
             status_notice: None,
             probe_text: String::new(),
+            log_status: LogStatus::Empty,
             profiles,
             selected_profile_idx,
             profile_picker_open: false,
@@ -459,9 +477,6 @@ impl SbxWinApp {
         match msg {
             Message::SelectTab(tab) => {
                 self.tab = tab;
-                if tab == NavTab::Diagnostics && self.probe_text.is_empty() {
-                    self.run_probe();
-                }
             }
             Message::ToggleTheme => {
                 self.settings.dark_theme = !self.settings.dark_theme;
@@ -800,7 +815,47 @@ impl SbxWinApp {
                     tray.set_hotkeys_enabled(on);
                 }
             }
-            Message::RunProbe => self.run_probe(),
+            Message::CollectLogs => self.run_probe(),
+            Message::SaveLogsRequested => {
+                if !self.probe_text.is_empty() {
+                    let title = self.tr(
+                        "Сохранить отчёт диагностики",
+                        "Save diagnostic report",
+                    );
+                    match pick_save_log_path(title) {
+                        Ok(Some(path)) => {
+                            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                                && (!meta.file_type().is_file() || meta.file_type().is_symlink())
+                            {
+                                self.log_status = LogStatus::Failed(
+                                    "Refusing to overwrite non-regular file or symlink".to_string(),
+                                );
+                            } else {
+                                match sbx_win_profiles::atomic_write(
+                                    &path,
+                                    self.probe_text.as_bytes(),
+                                ) {
+                                    Ok(()) => self.log_status = LogStatus::Saved,
+                                    Err(e) => self.log_status = LogStatus::Failed(e.to_string()),
+                                }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => self.log_status = LogStatus::Failed(e),
+                    }
+                }
+            }
+            Message::CopyLogs => {
+                if !self.probe_text.is_empty() {
+                    self.log_status = LogStatus::Copied;
+                    return clipboard::write(self.probe_text.clone());
+                }
+            }
+            Message::OpenRepoUrl => {
+                if let Err(e) = open_repo_url() {
+                    self.log_status = LogStatus::Failed(e);
+                }
+            }
         }
         Task::none()
     }
@@ -808,11 +863,22 @@ impl SbxWinApp {
     fn run_probe(&mut self) {
         match self.backend.probe_report() {
             Ok(report) => {
-                self.probe_text = report.text;
+                let header = format!(
+                    "sbx-command-win v{}\nRepository: {APP_REPO_URL}\nLicense: {APP_LICENSE}\nOS: {} ({})\nsettings.json: {}\nuser profiles: {}\n\n",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    settings_path().display(),
+                    user_profiles_dir().display(),
+                );
+                let combined = format!("{header}{}", report.text);
+                self.probe_text = redact_sensitive(&combined);
+                self.log_status = LogStatus::Ready;
                 self.last_error = None;
             }
             Err(e) => {
-                self.probe_text = format!("Probe failed: {e}");
+                self.probe_text = redact_sensitive(&format!("Probe failed: {e}"));
+                self.log_status = LogStatus::Failed(e.to_string());
                 self.last_error = Some(e.to_string());
             }
         }
@@ -898,9 +964,9 @@ impl SbxWinApp {
                 ),
                 nav_button(
                     pal,
-                    self.tr("Диагностика", "Diagnostics"),
-                    self.tab == NavTab::Diagnostics,
-                    Message::SelectTab(NavTab::Diagnostics),
+                    self.tr("Об приложении", "About"),
+                    self.tab == NavTab::About,
+                    Message::SelectTab(NavTab::About),
                 ),
                 Space::new().height(Length::Fill),
                 text(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -927,7 +993,7 @@ impl SbxWinApp {
             NavTab::Sbx => self.view_sbx(pal),
             NavTab::Equalizer => self.view_equalizer(pal),
             NavTab::Settings => self.view_settings(pal),
-            NavTab::Diagnostics => self.view_diagnostics(pal),
+            NavTab::About => self.view_about(pal),
         };
 
         let content = container(scrollable(body))
@@ -1777,48 +1843,157 @@ impl SbxWinApp {
         col.into()
     }
 
-    fn view_diagnostics(&self, pal: Palette) -> Element<'_, Message> {
-        let text_body = if self.probe_text.is_empty() {
-            self.tr(
-                "Нажмите «Запустить read-only probe», чтобы опросить Core Audio и CtxHdC64.dll ISoundCore.",
-                "Click 'Run read-only probe' to inspect Core Audio and CtxHdC64.dll ISoundCore.",
-            )
-            .to_string()
-        } else {
-            self.probe_text.clone()
+    fn view_about(&self, pal: Palette) -> Element<'_, Message> {
+        let info_row = |label: &'static str, value: Element<'static, Message>| {
+            row![
+                text(label)
+                    .size(13)
+                    .color(pal.text_primary)
+                    .width(Length::Fixed(185.0)),
+                value,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
         };
 
-        column![card(
+        let about_card = card(
             pal,
             column![
-                row![
-                    text(self.tr("Read-only диагностика AE-7", "AE-7 Read-Only Diagnostics"))
-                        .size(16)
-                        .color(pal.text_primary),
-                    Space::new().width(Length::Fill),
-                    button(
-                        text(self.tr("Запустить read-only probe", "Run read-only probe")).size(13),
-                    )
-                    .padding([8, 14])
-                    .on_press(Message::RunProbe),
-                ]
-                .align_y(Alignment::Center),
-                container(text(text_body).size(12).color(pal.text_primary))
-                    .padding(12)
-                    .width(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(pal.bg)),
-                        border: Border {
-                            color: pal.border,
-                            width: 1.0,
-                            radius: border::radius(6.0),
-                        },
-                        ..Default::default()
-                    }),
+                text(self.tr("Об приложении", "About"))
+                    .size(16)
+                    .color(pal.text_primary),
+                text(self.tr(
+                    "Неофициальная нативная панель управления Sound Blaster AE-7 для Windows 11 (Core Audio + CtxHdC64 ISoundCore).",
+                    "Unofficial native Windows 11 control panel for Creative Sound Blaster AE-7 (Core Audio + CtxHdC64 ISoundCore).",
+                ))
+                .size(12.5)
+                .color(pal.text_muted),
+                Space::new().height(2),
+                info_row(
+                    self.tr("Версия", "Version"),
+                    badge(
+                        format!("v{}", env!("CARGO_PKG_VERSION")),
+                        pal.info_bg,
+                        pal.info_fg,
+                    ),
+                ),
+                info_row(
+                    self.tr("Интерфейс", "Interface"),
+                    text("iced 0.14 / tiny-skia (sbx-command-win)")
+                        .size(12.5)
+                        .color(pal.text_muted)
+                        .into(),
+                ),
+                info_row(
+                    self.tr("Лицензия", "License"),
+                    text(APP_LICENSE)
+                        .size(12.5)
+                        .color(pal.text_muted)
+                        .into(),
+                ),
+                info_row(
+                    self.tr("Репозиторий GitHub", "GitHub Repository"),
+                    link_button(pal, APP_REPO_URL, Message::OpenRepoUrl),
+                ),
             ]
-            .spacing(12),
-        )]
-        .into()
+            .spacing(10),
+        );
+
+        let status_text = match &self.log_status {
+            LogStatus::Empty => self
+                .tr(
+                    "Нажмите «Собрать логи» для формирования отчёта диагностики.",
+                    "Click 'Collect Logs' to generate a diagnostic report.",
+                )
+                .to_string(),
+            LogStatus::Ready => self
+                .tr("Отчёт диагностики готов.", "Diagnostic report ready.")
+                .to_string(),
+            LogStatus::Copied => self
+                .tr(
+                    "Отчёт скопирован в буфер обмена.",
+                    "Report copied to clipboard.",
+                )
+                .to_string(),
+            LogStatus::Saved => self
+                .tr("Отчёт сохранён в файл.", "Report saved to file.")
+                .to_string(),
+            LogStatus::Failed(err) => format!("{}: {err}", self.tr("Ошибка", "Error")),
+        };
+
+        let has_logs = !self.probe_text.is_empty();
+        let log_body = container(
+            scrollable(
+                container(
+                    text(self.probe_text.as_str())
+                        .font(Font::MONOSPACE)
+                        .size(12)
+                        .color(pal.text_primary),
+                )
+                .padding(12)
+                .width(Length::Fill),
+            ),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(310.0))
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.bg)),
+            border: Border {
+                color: pal.border,
+                width: 1.0,
+                radius: border::radius(8.0),
+            },
+            ..Default::default()
+        });
+
+        let logs_card = card(
+            pal,
+            column![
+                text(self.tr(
+                    "Сборщик логов и диагностики",
+                    "Log & Diagnostics Collector",
+                ))
+                .size(14.5)
+                .color(pal.text_primary),
+                text(self.tr(
+                    "Собирает сведения о Core Audio, эндпоинте, CtxHdC64 ISoundCore и параметрах AE-7 (пути пользователя и имя ПК скрываются для безопасной отправки).",
+                    "Collects Core Audio, endpoint, CtxHdC64 ISoundCore, and AE-7 parameter info (user paths and host name are redacted for safe sharing).",
+                ))
+                .size(12)
+                .color(pal.text_muted),
+                row![
+                    action_button(
+                        pal,
+                        self.tr("Собрать логи", "Collect Logs"),
+                        true,
+                        true,
+                        Message::CollectLogs,
+                    ),
+                    action_button(
+                        pal,
+                        self.tr("Сохранить в файл…", "Save to file…"),
+                        false,
+                        has_logs,
+                        Message::SaveLogsRequested,
+                    ),
+                    action_button(
+                        pal,
+                        self.tr("Копировать", "Copy"),
+                        false,
+                        has_logs,
+                        Message::CopyLogs,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(status_text).size(12).color(pal.text_muted),
+                log_body,
+            ]
+            .spacing(10),
+        );
+
+        column![about_card, logs_card].spacing(14).into()
     }
 }
 
