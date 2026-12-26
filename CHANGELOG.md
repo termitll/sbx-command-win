@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to `sbx-command-win` are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-27
+
+### Added
+- **Pure-Rust workspace** (`core/` `sbx-win-core`, `profiles/` `sbx-win-profiles`, `app/` `sbx-command-win`) targeting `x86_64-pc-windows-msvc` with no .NET, WebView2/Electron, OpenGL, or custom kernel driver.
+- **In-process Creative `ISoundCore` backend** loading `C:\WINDOWS\System32\CtxHdC64.dll` via `LoadLibraryExW` + `DllGetClassObject` (`CLSID_CtHdaMgr`) alongside Core Audio (`WASAPI`), bypassing the 32-bit-only `WOW6432Node` registration in `oem92.inf`.
+- **Stage 2 hardware control & status:** active render endpoint display, `GetMixFormat` (`Hz` / `bit` / `ch`), true bit depth from `PKEY_AudioEngine_DeviceFormat`, volume, mute, live peak meter, safe `Direct Mode` ↔ `DSP Mode` switching (`SpeakerConfig` `0x90000000` / `0x80000000`), shared `Output` switching (`0 = Headphones`, `1 = Speakers`), `Headphone Gain (Xamp)` (`Low` / `Normal` / `High`), and `ESS SABRE DAC Filter` (`Fast` / `Slow` / `Minimum Phase`).
+- **Audio Quality selector:** exclusive-mode probe (`IsFormatSupported`) and switching via `IPolicyConfig::SetDeviceFormat` (`16/24-in-32/32-bit` PCM; `44.1/48/88.2/96 kHz` in DSP, up to `192/384 kHz` in Direct Mode).
+- **Stage 3 DSP, profiles, tray & hotkeys:**
+  - `SBX Acoustic Engine` (`THXEfx Master OnOff`, `Surround`, `Crystalizer`, `X-Bass` + `XOver`, `Smart Volume` + mode, `Dialog+`) and `Scout Mode`.
+  - `10-Band Graphic EQ` with smooth `tiny-skia` canvas curve (`-24..+24 dB`), preamp (`-12..+12 dB`), and read-only loading of Creative AE-7 EQ presets (`%ProgramData%` / `%LocalAppData%`).
+  - Profile loader/saver compatible with AE-7 `Profiles\*.json` (nullable/empty name fallback to prettified ID) storing custom profiles under `%AppData%\sbx-command-win\profiles\`.
+  - Live `IEventNotify` / `ICallback` push synchronization.
+  - Native Win32 system tray (`Shell_NotifyIconW`), per-user autostart (`HKCU\...\Run`, no admin required, `--minimized`), global hotkeys (`Ctrl+Alt+D/O/S/M/P/W`), RU/EN localization, dark/light theme, and `--probe` / `--probe-file` / `--probe-mock` / `--mock` CLI flags.
+- **Stage 4 portable & installer packaging:**
+  - Static MSVC CRT (`-C target-feature=+crt-static` in `.cargo/config.toml`) with zero `VCRUNTIME140.dll` / UCRT runtime imports.
+  - GUI subsystem (`windows_subsystem = "windows"`) in release builds, single-instance guard (`Local\sbx-command-win-single-instance`), embedded PE icon & `VERSIONINFO` (`app/build.rs`), and icon assets derived from `sbx-command.svg`.
+  - `scripts/package-portable.ps1` (PE import + hygiene checks, portable ZIP, `SHA256SUMS.txt`).
+  - `scripts/package-installer.ps1` + `installer/sbx-command-win.iss` (Inno Setup 6, EN/RU, per-user default with optional all-users dialog, Start Menu / optional Desktop shortcut, optional autostart, uninstall cleanup of `HKCU\...\Run`).
+
+### Fixed
+- Replaced `iced::widget::pick_list` overlays with inline `.clip(true)` searchable drawers and pill rows to eliminate `tiny-skia` scroll/text overlap glitches.
+- `SBX Master (THX)` toggle now writes only `THXEfx Master OnOff` (`feat=0x60000001, param=2`) instead of rewriting all 13 SBX parameters; delta writes (`apply_sbx_settings_delta`) write `THXEfx Master OnOff` last; added `250 ms` `IEventNotify` debounce after local writes and cached `supported_qualities()` across SBX-only refreshes.
+- Manual shortcut launches always open the window visibly even when `start_minimized` is enabled for autostart (`--minimized`), and launching a second instance wakes up the existing hidden tray window via `WM_SHOW_EXISTING`.

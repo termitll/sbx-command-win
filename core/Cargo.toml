@@ -1,0 +1,13 @@
+[package]
+name = "sbx-win-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core state model, backend trait, mock implementation, and Windows AE-7 driver adapters (Core Audio + CtxHdC64 ISoundCore)"
+
+[dependencies]
+serde = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+windows-core = { workspace = true }

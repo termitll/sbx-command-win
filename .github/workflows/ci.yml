@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux tests & check (mock)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Run tests
+        run: cargo test --workspace --locked
+      - name: Check workspace
+        run: cargo check --workspace --locked
+
+  windows:
+    name: Windows x86-64 release & packages
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain (MSVC)
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+      - name: Run tests
+        shell: pwsh
+        run: cargo test --workspace --locked
+      - name: Build release (static CRT)
+        shell: pwsh
+        run: cargo build --release --target x86_64-pc-windows-msvc --locked
+      - name: Package portable ZIP & verify PE imports
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1 -SkipBuild
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-installer.ps1 -SkipPortable
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbx-command-win-win64
+          path: |
+            dist/sbx-command-win-*-win64-portable.zip
+            dist/sbx-command-win-*-win64-setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

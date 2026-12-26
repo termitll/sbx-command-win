@@ -1,0 +1,1842 @@
+//! `iced 0.14` (`tiny-skia`) full Stage 3 GUI for Sound Blaster AE-7 on Windows 11.
+
+use std::time::{Duration, Instant};
+
+use iced::widget::{
+    Column, Space, button, canvas, column, container, progress_bar, row, rule, scrollable,
+    slider, text, text_input, toggler, vertical_slider,
+};
+use iced::{
+    Alignment, Background, Border, Color, Element, Length, Size, Subscription, Task, Theme,
+    border, window,
+};
+
+use sbx_win_core::{
+    Ae7Backend, Ae7State, AudioQuality, DacFilter, DirectModeState, EQ_BAND_LABELS, EqState,
+    HeadphoneGain, MockBackend, OutputMode,
+};
+use sbx_win_profiles::{CreativeEqPreset, CreativeProfile, save_profile, user_profiles_dir};
+
+use crate::autostart;
+use crate::presets::{load_available_eq_presets, load_available_profiles};
+use crate::settings::{AppSettings, Lang, load_settings, save_settings, settings_path};
+use crate::style::{Palette, badge, card, meter_bar_style, nav_button, pill_button, warn_banner};
+use crate::tray_hotkeys::{HOTKEY_SPECS, TrayCommand, TrayController, TrayMenuState};
+use crate::ui_eq_curve::EqCurveProgram;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Status,
+    Sbx,
+    Equalizer,
+    Settings,
+    Diagnostics,
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    SelectTab(NavTab),
+    ToggleTheme,
+    ToggleLang,
+    Refresh,
+    Tick,
+    CloseRequested(window::Id),
+    VolumeChanged(f32),
+    ToggleMute,
+    SetDirectMode(DirectModeState),
+    SetOutput(OutputMode),
+    SetGain(HeadphoneGain),
+    SetFilter(DacFilter),
+    AudioQualitySelected(AudioQuality),
+    // SBX & Scout
+    SbxMasterToggled(bool),
+    ScoutToggled(bool),
+    SurroundToggled(bool),
+    SurroundLevel(f32),
+    CrystalizerToggled(bool),
+    CrystalizerLevel(f32),
+    BassToggled(bool),
+    BassLevel(f32),
+    BassXover(f32),
+    SvmToggled(bool),
+    SvmLevel(f32),
+    SvmMode(u32),
+    DialogPlusToggled(bool),
+    DialogPlusLevel(f32),
+    CommitSbx,
+    ProfileSelected(String),
+    ToggleProfilePicker,
+    ProfileFilterChanged(String),
+    ApplySelectedProfile,
+    NewProfileNameChanged(String),
+    SaveCustomProfile,
+    // Equalizer
+    EqToggled(bool),
+    EqPresetSelected(String),
+    ToggleEqPicker,
+    EqFilterChanged(String),
+    ApplyEqPreset,
+    EqPreampChanged(f32),
+    EqBandChanged(usize, f32),
+    ResetEqFlat,
+    CommitEq,
+    // Settings / Tray / Autostart / Hotkeys
+    ToggleAutostart(bool),
+    ToggleMinimizeToTray(bool),
+    ToggleStartMinimized(bool),
+    ToggleHotkeys(bool),
+    // Diagnostics
+    RunProbe,
+}
+
+struct SbxWinApp {
+    backend: Box<dyn Ae7Backend>,
+    state: Ae7State,
+    settings: AppSettings,
+    tray: Option<TrayController>,
+    window_hidden: bool,
+    tab: NavTab,
+    last_error: Option<String>,
+    status_notice: Option<String>,
+    probe_text: String,
+    profiles: Vec<CreativeProfile>,
+    selected_profile_idx: Option<usize>,
+    profile_picker_open: bool,
+    profile_filter: String,
+    new_profile_name: String,
+    eq_presets: Vec<CreativeEqPreset>,
+    selected_eq_preset_idx: Option<usize>,
+    eq_picker_open: bool,
+    eq_filter: String,
+    available_qualities: Vec<AudioQuality>,
+    committed_sbx: sbx_win_core::SbxSettings,
+    last_local_write: Option<Instant>,
+    eq_curve_cache: canvas::Cache,
+}
+
+pub fn run_gui(force_mock: bool, start_minimized_arg: bool) -> iced::Result {
+    let settings = load_settings();
+    // Only hide on boot when launched explicitly with `--minimized` (e.g. from HKCU autostart).
+    // Manual launches from a shortcut should always open the window visibly.
+    let hide_on_boot = start_minimized_arg;
+
+    let icon = window::icon::from_rgba(include_bytes!("../assets/icon32.rgba").to_vec(), 32, 32).ok();
+
+    let win = window::Settings {
+        size: Size::new(1040.0, 780.0),
+        min_size: Some(Size::new(840.0, 620.0)),
+        visible: !hide_on_boot || cfg!(not(windows)),
+        icon,
+        ..window::Settings::default()
+    };
+
+    iced::application(
+        move || SbxWinApp::boot(force_mock, settings.clone(), hide_on_boot),
+        SbxWinApp::update,
+        SbxWinApp::view,
+    )
+    .title(SbxWinApp::title)
+    .theme(SbxWinApp::theme)
+    .subscription(SbxWinApp::subscription)
+    .exit_on_close_request(false)
+    .window(win)
+    .centered()
+    .run()
+}
+
+fn meter_tick_stream() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(8, async |mut tx| {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(60));
+                if let Err(err) = tx.try_send(Message::Tick)
+                    && err.is_disconnected()
+                {
+                    break;
+                }
+            }
+        });
+        std::future::pending::<()>().await;
+    })
+}
+
+impl SbxWinApp {
+    fn boot(force_mock: bool, mut settings: AppSettings, hide_on_boot: bool) -> Self {
+        let mut backend: Box<dyn Ae7Backend> = if force_mock {
+            Box::new(MockBackend::new())
+        } else {
+            #[cfg(windows)]
+            {
+                match sbx_win_core::win::WinAe7Backend::open() {
+                    Ok(b) => Box::new(b),
+                    Err(e) => {
+                        eprintln!("[sbx-command-win] Live AE-7 backend unavailable ({e}); falling back to mock.");
+                        Box::new(MockBackend::new())
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                Box::new(MockBackend::new())
+            }
+        };
+
+        let mut last_error = None;
+        let state = match backend.snapshot() {
+            Ok(s) => s,
+            Err(e) => {
+                last_error = Some(e.to_string());
+                Ae7State::default()
+            }
+        };
+
+        let profiles = load_available_profiles();
+        let selected_profile_idx = settings
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| profiles.iter().position(|p| p.id.eq_ignore_ascii_case(id)))
+            .or_else(|| if profiles.is_empty() { None } else { Some(0) });
+
+        let eq_presets = load_available_eq_presets();
+        let selected_eq_preset_idx = eq_presets
+            .iter()
+            .position(|p| p.id.eq_ignore_ascii_case("Flat"))
+            .or_else(|| if eq_presets.is_empty() { None } else { Some(0) });
+        let available_qualities = backend.supported_qualities();
+
+        let initial_tray_state = TrayMenuState {
+            lang_ru: settings.lang == Lang::Ru,
+            output_mode: state.output_mode,
+            is_direct: state.direct_mode.is_direct(),
+            scout_enabled: state.sbx.scout_enabled,
+            muted: state.muted,
+            profile_names: profiles.iter().map(CreativeProfile::display_name).collect(),
+            active_profile_index: selected_profile_idx,
+        };
+        let tray = TrayController::start(settings.hotkeys_enabled, initial_tray_state);
+        if tray.is_none() && hide_on_boot {
+            settings.start_minimized = false;
+        }
+        let window_hidden = tray.is_some() && hide_on_boot;
+
+        let committed_sbx = state.sbx.clone();
+        Self {
+            backend,
+            state,
+            settings,
+            tray,
+            window_hidden,
+            tab: NavTab::Status,
+            last_error,
+            status_notice: None,
+            probe_text: String::new(),
+            profiles,
+            selected_profile_idx,
+            profile_picker_open: false,
+            profile_filter: String::new(),
+            new_profile_name: String::new(),
+            eq_presets,
+            selected_eq_preset_idx,
+            eq_picker_open: false,
+            eq_filter: String::new(),
+            available_qualities,
+            committed_sbx,
+            last_local_write: None,
+            eq_curve_cache: canvas::Cache::new(),
+        }
+    }
+
+    fn tr(&self, ru: &'static str, en: &'static str) -> &'static str {
+        match self.settings.lang {
+            Lang::Ru => ru,
+            Lang::En => en,
+        }
+    }
+
+    fn title(&self) -> String {
+        format!("sbx-command-win — {}", self.state.endpoint_name)
+    }
+
+    fn theme(&self) -> Theme {
+        if self.settings.dark_theme {
+            Theme::Dark
+        } else {
+            Theme::Light
+        }
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch(vec![
+            Subscription::run(meter_tick_stream),
+            window::close_requests().map(Message::CloseRequested),
+        ])
+    }
+
+    fn sync_tray(&self) {
+        if let Some(tray) = &self.tray {
+            tray.update_state(TrayMenuState {
+                lang_ru: self.settings.lang == Lang::Ru,
+                output_mode: self.state.output_mode,
+                is_direct: self.state.direct_mode.is_direct(),
+                scout_enabled: self.state.sbx.scout_enabled,
+                muted: self.state.muted,
+                profile_names: self.profiles.iter().map(CreativeProfile::display_name).collect(),
+                active_profile_index: self.selected_profile_idx,
+            });
+        }
+    }
+
+    fn refresh_snapshot(&mut self) {
+        self.refresh_snapshot_inner(false);
+    }
+
+    fn refresh_snapshot_inner(&mut self, force_qualities: bool) {
+        match self.backend.snapshot() {
+            Ok(s) => {
+                let format_changed = self.state.direct_mode != s.direct_mode
+                    || self.state.mix_format.channels != s.mix_format.channels
+                    || self.state.mix_format.channel_mask != s.mix_format.channel_mask;
+                self.state = s;
+                self.committed_sbx = self.state.sbx.clone();
+                if force_qualities || format_changed || self.available_qualities.is_empty() {
+                    self.available_qualities = self.backend.supported_qualities();
+                }
+                self.last_error = None;
+                self.eq_curve_cache.clear();
+                self.sync_tray();
+            }
+            Err(e) => self.last_error = Some(e.to_string()),
+        }
+    }
+
+    fn commit_sbx(&mut self) {
+        match self.backend.apply_sbx_delta(&self.committed_sbx, &self.state.sbx) {
+            Ok(()) => {
+                self.committed_sbx = self.state.sbx.clone();
+                self.last_local_write = Some(Instant::now());
+                self.last_error = None;
+                self.sync_tray();
+            }
+            Err(e) => {
+                self.state.sbx = self.committed_sbx.clone();
+                self.last_error = Some(e.to_string());
+            }
+        }
+    }
+
+    fn commit_eq(&mut self) {
+        if let Err(e) = self.backend.apply_eq(&self.state.eq) {
+            self.last_error = Some(e.to_string());
+        } else {
+            self.last_error = None;
+            self.eq_curve_cache.clear();
+        }
+    }
+
+    fn apply_profile_by_idx(&mut self, idx: usize) {
+        let Some(profile) = self.profiles.get(idx).cloned() else {
+            return;
+        };
+        let Some(sbx) = profile.to_sbx_settings(self.state.output_mode) else {
+            return;
+        };
+        match self.backend.apply_sbx(&sbx) {
+            Ok(()) => {
+                self.state.sbx = sbx.clone();
+                self.committed_sbx = sbx;
+                self.last_local_write = Some(Instant::now());
+                self.selected_profile_idx = Some(idx);
+                self.settings.active_profile_id = Some(profile.id.clone());
+                save_settings(&self.settings);
+                self.status_notice = Some(format!(
+                    "{}: {}",
+                    self.tr("Применён профиль", "Applied profile"),
+                    profile.display_name()
+                ));
+                self.last_error = None;
+                self.sync_tray();
+            }
+            Err(e) => self.last_error = Some(e.to_string()),
+        }
+    }
+
+    fn set_window_visible(&mut self, show: bool) -> Task<Message> {
+        self.window_hidden = !show;
+        window::oldest().and_then(move |id| {
+            if show {
+                Task::batch(vec![
+                    window::set_mode(id, window::Mode::Windowed),
+                    window::gain_focus(id),
+                ])
+            } else {
+                window::set_mode(id, window::Mode::Hidden)
+            }
+        })
+    }
+
+    fn handle_tray_command(&mut self, cmd: TrayCommand) -> Task<Message> {
+        match cmd {
+            TrayCommand::ToggleWindow => self.set_window_visible(self.window_hidden),
+            TrayCommand::ShowWindow => self.set_window_visible(true),
+            TrayCommand::SetOutput(out) => {
+                if let Err(e) = self.backend.set_output_mode(out) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+                Task::none()
+            }
+            TrayCommand::ToggleOutput => {
+                let next = match self.state.output_mode {
+                    OutputMode::Speakers => OutputMode::Headphones,
+                    OutputMode::Headphones => OutputMode::Speakers,
+                };
+                if let Err(e) = self.backend.set_output_mode(next) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+                Task::none()
+            }
+            TrayCommand::ToggleDirectMode => {
+                let next = if self.state.direct_mode.is_direct() {
+                    DirectModeState::DspMode
+                } else {
+                    DirectModeState::DirectMode
+                };
+                if let Err(e) = self.backend.set_direct_mode(next) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+                Task::none()
+            }
+            TrayCommand::ToggleScout => {
+                let next = !self.state.sbx.scout_enabled;
+                if let Err(e) = self.backend.set_scout_mode(next) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.state.sbx.scout_enabled = next;
+                    self.committed_sbx.scout_enabled = next;
+                    self.last_local_write = Some(Instant::now());
+                    self.last_error = None;
+                    self.sync_tray();
+                }
+                Task::none()
+            }
+            TrayCommand::ToggleMute => {
+                let next = !self.state.muted;
+                if let Err(e) = self.backend.set_mute(next) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.state.muted = next;
+                    self.sync_tray();
+                }
+                Task::none()
+            }
+            TrayCommand::CycleProfile => {
+                if !self.profiles.is_empty() {
+                    let next = self
+                        .selected_profile_idx
+                        .map(|i| (i + 1) % self.profiles.len())
+                        .unwrap_or(0);
+                    self.apply_profile_by_idx(next);
+                }
+                Task::none()
+            }
+            TrayCommand::ApplyProfileIndex(idx) => {
+                self.apply_profile_by_idx(idx);
+                Task::none()
+            }
+            TrayCommand::Quit => {
+                self.tray.take();
+                iced::exit()
+            }
+        }
+    }
+
+    fn update(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::SelectTab(tab) => {
+                self.tab = tab;
+                if tab == NavTab::Diagnostics && self.probe_text.is_empty() {
+                    self.run_probe();
+                }
+            }
+            Message::ToggleTheme => {
+                self.settings.dark_theme = !self.settings.dark_theme;
+                save_settings(&self.settings);
+            }
+            Message::ToggleLang => {
+                self.settings.lang = match self.settings.lang {
+                    Lang::Ru => Lang::En,
+                    Lang::En => Lang::Ru,
+                };
+                save_settings(&self.settings);
+                self.sync_tray();
+            }
+            Message::Refresh => self.refresh_snapshot_inner(true),
+            Message::Tick => {
+                let mut tasks = Vec::new();
+                while let Some(cmd) = self.tray.as_ref().and_then(|t| t.try_recv()) {
+                    tasks.push(self.handle_tray_command(cmd));
+                }
+                let debounce_ok = self
+                    .last_local_write
+                    .map(|t| t.elapsed() >= Duration::from_millis(250))
+                    .unwrap_or(true);
+                if debounce_ok && self.backend.take_dirty_flag() {
+                    self.refresh_snapshot();
+                }
+                if !self.window_hidden
+                    && let Ok(peak) = self.backend.peak_level()
+                {
+                    self.state.peak_level = peak.clamp(0.0, 1.0);
+                }
+                return Task::batch(tasks);
+            }
+            Message::CloseRequested(id) => {
+                if self.settings.minimize_to_tray && self.tray.is_some() {
+                    self.window_hidden = true;
+                    return window::set_mode(id, window::Mode::Hidden);
+                }
+                self.tray.take();
+                return iced::exit();
+            }
+            Message::VolumeChanged(v) => {
+                let clamped = v.clamp(0.0, 1.0);
+                if let Err(e) = self.backend.set_volume(clamped) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.state.volume_scalar = clamped;
+                    self.last_error = None;
+                }
+            }
+            Message::ToggleMute => {
+                let next = !self.state.muted;
+                if let Err(e) = self.backend.set_mute(next) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.state.muted = next;
+                    self.last_error = None;
+                    self.sync_tray();
+                }
+            }
+            Message::SetDirectMode(mode) => {
+                if let Err(e) = self.backend.set_direct_mode(mode) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+            }
+            Message::SetOutput(out) => {
+                if let Err(e) = self.backend.set_output_mode(out) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+            }
+            Message::SetGain(gain) => {
+                if let Err(e) = self.backend.set_headphone_gain(gain) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+            }
+            Message::SetFilter(filter) => {
+                if let Err(e) = self.backend.set_dac_filter(filter) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+            }
+            Message::AudioQualitySelected(q) => {
+                if let Err(e) = self.backend.set_audio_quality(q) {
+                    self.last_error = Some(e.to_string());
+                } else {
+                    self.refresh_snapshot();
+                }
+            }
+            // SBX & Scout
+            Message::SbxMasterToggled(on) => match self.backend.set_sbx_master(on) {
+                Ok(()) => {
+                    self.state.sbx.master_enabled = on;
+                    self.committed_sbx.master_enabled = on;
+                    self.last_local_write = Some(Instant::now());
+                    self.last_error = None;
+                    self.sync_tray();
+                }
+                Err(e) => self.last_error = Some(e.to_string()),
+            },
+            Message::ScoutToggled(on) => match self.backend.set_scout_mode(on) {
+                Ok(()) => {
+                    self.state.sbx.scout_enabled = on;
+                    self.committed_sbx.scout_enabled = on;
+                    self.last_local_write = Some(Instant::now());
+                    self.last_error = None;
+                    self.sync_tray();
+                }
+                Err(e) => self.last_error = Some(e.to_string()),
+            },
+            Message::SurroundToggled(on) => {
+                self.state.sbx.surround_enabled = on;
+                self.commit_sbx();
+            }
+            Message::SurroundLevel(v) => self.state.sbx.surround_level = v.clamp(0.0, 1.0),
+            Message::CrystalizerToggled(on) => {
+                self.state.sbx.crystalizer_enabled = on;
+                self.commit_sbx();
+            }
+            Message::CrystalizerLevel(v) => self.state.sbx.crystalizer_level = v.clamp(0.0, 1.0),
+            Message::BassToggled(on) => {
+                self.state.sbx.bass_enabled = on;
+                self.commit_sbx();
+            }
+            Message::BassLevel(v) => self.state.sbx.bass_level = v.clamp(0.0, 1.0),
+            Message::BassXover(hz) => self.state.sbx.bass_xover_hz = hz.clamp(10.0, 1000.0),
+            Message::SvmToggled(on) => {
+                self.state.sbx.svm_enabled = on;
+                self.commit_sbx();
+            }
+            Message::SvmLevel(v) => self.state.sbx.svm_level = v.clamp(0.0, 1.0),
+            Message::SvmMode(mode) => {
+                self.state.sbx.svm_mode = mode.min(2);
+                self.commit_sbx();
+            }
+            Message::DialogPlusToggled(on) => {
+                self.state.sbx.dialog_plus_enabled = on;
+                self.commit_sbx();
+            }
+            Message::DialogPlusLevel(v) => self.state.sbx.dialog_plus_level = v.clamp(0.0, 1.0),
+            Message::CommitSbx => self.commit_sbx(),
+            Message::ProfileSelected(name) => {
+                self.selected_profile_idx = self
+                    .profiles
+                    .iter()
+                    .position(|p| p.display_name() == name);
+                self.profile_picker_open = false;
+            }
+            Message::ToggleProfilePicker => {
+                self.profile_picker_open = !self.profile_picker_open;
+            }
+            Message::ProfileFilterChanged(s) => self.profile_filter = s,
+            Message::ApplySelectedProfile => {
+                if let Some(idx) = self.selected_profile_idx {
+                    self.apply_profile_by_idx(idx);
+                }
+            }
+            Message::NewProfileNameChanged(s) => self.new_profile_name = s,
+            Message::SaveCustomProfile => {
+                let raw_name = self.new_profile_name.trim();
+                if raw_name.is_empty() {
+                    self.last_error = Some(
+                        self.tr("Введите имя профиля.", "Enter a profile name.")
+                            .to_string(),
+                    );
+                } else {
+                    let safe_id: String = raw_name
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                        .collect();
+                    let profile = CreativeProfile::from_sbx(&safe_id, raw_name, &self.state.sbx);
+                    let path = user_profiles_dir().join(format!("{safe_id}.json"));
+                    match save_profile(&path, &profile) {
+                        Ok(()) => {
+                            self.new_profile_name.clear();
+                            self.profiles = load_available_profiles();
+                            self.selected_profile_idx =
+                                self.profiles.iter().position(|p| p.id == safe_id);
+                            self.settings.active_profile_id = Some(safe_id);
+                            save_settings(&self.settings);
+                            self.status_notice = Some(format!(
+                                "{}: {}",
+                                self.tr("Сохранён профиль", "Saved profile"),
+                                path.display()
+                            ));
+                            self.last_error = None;
+                            self.sync_tray();
+                        }
+                        Err(e) => self.last_error = Some(format!("Save failed: {e}")),
+                    }
+                }
+            }
+            // Equalizer
+            Message::EqToggled(on) => {
+                self.state.eq.enabled = on;
+                self.eq_curve_cache.clear();
+                self.commit_eq();
+            }
+            Message::EqPresetSelected(name) => {
+                self.selected_eq_preset_idx = self
+                    .eq_presets
+                    .iter()
+                    .position(|p| p.display_name() == name);
+                self.eq_picker_open = false;
+            }
+            Message::ToggleEqPicker => {
+                self.eq_picker_open = !self.eq_picker_open;
+            }
+            Message::EqFilterChanged(s) => self.eq_filter = s,
+            Message::ApplyEqPreset => {
+                if let Some(idx) = self.selected_eq_preset_idx
+                    && let Some(preset) = self.eq_presets.get(idx)
+                    && let Some(eq) = preset.to_eq_state(self.state.output_mode)
+                {
+                    let mut next = eq;
+                    next.enabled = self.state.eq.enabled;
+                    self.state.eq = next;
+                    self.eq_curve_cache.clear();
+                    self.commit_eq();
+                }
+            }
+            Message::EqPreampChanged(db) => {
+                self.state.eq.preamp_db = db.round().clamp(-12.0, 12.0);
+                self.eq_curve_cache.clear();
+            }
+            Message::EqBandChanged(idx, db) => {
+                if idx < 10 {
+                    self.state.eq.bands_db[idx] = db.round().clamp(-24.0, 24.0);
+                    self.eq_curve_cache.clear();
+                }
+            }
+            Message::ResetEqFlat => {
+                self.state.eq = EqState {
+                    enabled: self.state.eq.enabled,
+                    preset_name: "Flat".to_string(),
+                    preamp_db: 0.0,
+                    bands_db: [0.0; 10],
+                };
+                self.eq_curve_cache.clear();
+                self.commit_eq();
+            }
+            Message::CommitEq => self.commit_eq(),
+            // Settings
+            Message::ToggleAutostart(on) => {
+                match autostart::set_enabled(on, self.settings.start_minimized) {
+                    Ok(()) => {
+                        self.last_error = None;
+                    }
+                    Err(e) => self.last_error = Some(e),
+                }
+            }
+            Message::ToggleMinimizeToTray(on) => {
+                self.settings.minimize_to_tray = on;
+                save_settings(&self.settings);
+            }
+            Message::ToggleStartMinimized(on) => {
+                self.settings.start_minimized = on;
+                save_settings(&self.settings);
+                if autostart::is_enabled() {
+                    let _ = autostart::set_enabled(true, on);
+                }
+            }
+            Message::ToggleHotkeys(on) => {
+                self.settings.hotkeys_enabled = on;
+                save_settings(&self.settings);
+                if let Some(tray) = &self.tray {
+                    tray.set_hotkeys_enabled(on);
+                }
+            }
+            Message::RunProbe => self.run_probe(),
+        }
+        Task::none()
+    }
+
+    fn run_probe(&mut self) {
+        match self.backend.probe_report() {
+            Ok(report) => {
+                self.probe_text = report.text;
+                self.last_error = None;
+            }
+            Err(e) => {
+                self.probe_text = format!("Probe failed: {e}");
+                self.last_error = Some(e.to_string());
+            }
+        }
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let pal = Palette::for_mode(self.settings.dark_theme);
+
+        let header = container(
+            row![
+                column![
+                    text("sbx-command-win").size(18).color(pal.text_primary),
+                    text(self.state.endpoint_name.as_str())
+                        .size(12)
+                        .color(pal.text_muted),
+                ]
+                .spacing(2),
+                Space::new().width(Length::Fill),
+                badge(
+                    if self.state.direct_mode.is_direct() {
+                        "DIRECT STEREO"
+                    } else {
+                        self.tr("DSP РЕЖИМ", "DSP MODE")
+                    },
+                    if self.state.direct_mode.is_direct() { pal.info_bg } else { pal.ok_bg },
+                    if self.state.direct_mode.is_direct() { pal.info_fg } else { pal.ok_fg },
+                ),
+                badge(self.backend.kind().label(), pal.chip_bg, pal.text_muted),
+                pill_button(pal, self.tr("Обновить", "Refresh"), false, Message::Refresh),
+                pill_button(
+                    pal,
+                    if self.settings.lang == Lang::Ru { "RU" } else { "EN" },
+                    false,
+                    Message::ToggleLang,
+                ),
+                pill_button(
+                    pal,
+                    if self.settings.dark_theme { "☀" } else { "☾" },
+                    false,
+                    Message::ToggleTheme,
+                ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 16])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.header_bg)),
+            border: Border {
+                color: pal.border,
+                width: 1.0,
+                radius: border::radius(0.0),
+            },
+            ..Default::default()
+        });
+
+        let sidebar = container(
+            column![
+                nav_button(
+                    pal,
+                    self.tr("Обзор и тракт", "Status & Output"),
+                    self.tab == NavTab::Status,
+                    Message::SelectTab(NavTab::Status),
+                ),
+                nav_button(
+                    pal,
+                    self.tr("SBX и Scout", "SBX & Scout"),
+                    self.tab == NavTab::Sbx,
+                    Message::SelectTab(NavTab::Sbx),
+                ),
+                nav_button(
+                    pal,
+                    self.tr("Эквалайзер", "Equalizer"),
+                    self.tab == NavTab::Equalizer,
+                    Message::SelectTab(NavTab::Equalizer),
+                ),
+                nav_button(
+                    pal,
+                    self.tr("Трей и хоткеи", "Tray & Hotkeys"),
+                    self.tab == NavTab::Settings,
+                    Message::SelectTab(NavTab::Settings),
+                ),
+                nav_button(
+                    pal,
+                    self.tr("Диагностика", "Diagnostics"),
+                    self.tab == NavTab::Diagnostics,
+                    Message::SelectTab(NavTab::Diagnostics),
+                ),
+                Space::new().height(Length::Fill),
+                text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .size(11)
+                    .color(pal.text_muted),
+            ]
+            .spacing(6),
+        )
+        .width(200)
+        .height(Length::Fill)
+        .padding(12)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.sidebar_bg)),
+            border: Border {
+                color: pal.border,
+                width: 1.0,
+                radius: border::radius(0.0),
+            },
+            ..Default::default()
+        });
+
+        let body = match self.tab {
+            NavTab::Status => self.view_status(pal),
+            NavTab::Sbx => self.view_sbx(pal),
+            NavTab::Equalizer => self.view_equalizer(pal),
+            NavTab::Settings => self.view_settings(pal),
+            NavTab::Diagnostics => self.view_diagnostics(pal),
+        };
+
+        let content = container(scrollable(body))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([14, 18])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg)),
+                ..Default::default()
+            });
+
+        column![header, row![sidebar, content].height(Length::Fill)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_alerts<'a>(&'a self, pal: Palette) -> Column<'a, Message> {
+        let mut col = column![].spacing(8);
+        if let Some(err) = &self.last_error {
+            col = col.push(warn_banner(pal, err.as_str()));
+        }
+        if let Some(notice) = &self.status_notice {
+            col = col.push(badge(notice.as_str(), pal.ok_bg, pal.ok_fg));
+        }
+        col
+    }
+
+    fn view_status(&self, pal: Palette) -> Element<'_, Message> {
+        let mut col = self.view_alerts(pal).spacing(10);
+        for w in &self.state.warnings {
+            col = col.push(warn_banner(pal, w.as_str()));
+        }
+
+        let cur_q = self.state.device_format;
+        let mut bits_row = row![
+            text(self.tr("Битность", "Bit Depth"))
+                .size(12)
+                .color(pal.text_muted)
+                .width(105),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        for bits in AudioQuality::CANDIDATE_BITS {
+            let candidate = AudioQuality::new(bits, cur_q.sample_rate_hz);
+            let supported = self.available_qualities.is_empty()
+                || self.available_qualities.contains(&candidate);
+            let label = format!("{bits} bit");
+            bits_row = bits_row.push(if supported {
+                pill_button(
+                    pal,
+                    label,
+                    cur_q.bit_depth == bits,
+                    Message::AudioQualitySelected(candidate),
+                )
+            } else {
+                badge(label, pal.chip_bg, pal.text_muted)
+            });
+        }
+
+        let mut rate_row = row![
+            text(self.tr("Частота", "Sample Rate"))
+                .size(12)
+                .color(pal.text_muted)
+                .width(105),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        for rate in AudioQuality::CANDIDATE_RATES {
+            let candidate = AudioQuality::new(cur_q.bit_depth, rate);
+            let supported = self.available_qualities.is_empty()
+                || self.available_qualities.contains(&candidate);
+            let rate_lbl = match rate {
+                44_100 => "44.1 kHz".to_string(),
+                88_200 => "88.2 kHz".to_string(),
+                hz => format!("{} kHz", hz / 1000),
+            };
+            rate_row = rate_row.push(if supported {
+                pill_button(
+                    pal,
+                    rate_lbl,
+                    cur_q.sample_rate_hz == rate,
+                    Message::AudioQualitySelected(candidate),
+                )
+            } else {
+                badge(rate_lbl, pal.chip_bg, pal.text_muted)
+            });
+        }
+
+        col = col.push(card(
+            pal,
+            column![
+                row![
+                    text(self.tr("Активный Render endpoint", "Active Render Endpoint"))
+                        .size(14)
+                        .color(pal.text_muted),
+                    Space::new().width(Length::Fill),
+                    badge(
+                        if self.state.is_default_render {
+                            self.tr("По умолчанию", "Default")
+                        } else {
+                            self.tr("Не основной", "Not default")
+                        },
+                        if self.state.is_default_render { pal.ok_bg } else { pal.chip_bg },
+                        if self.state.is_default_render { pal.ok_fg } else { pal.text_muted },
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                row![
+                    text(self.state.mix_format.display_compact())
+                        .size(21)
+                        .color(pal.text_primary),
+                    Space::new().width(Length::Fill),
+                    badge(cur_q.format_label(), pal.info_bg, pal.info_fg),
+                ]
+                .align_y(Alignment::Center),
+                text(format!("ID: {}", self.state.endpoint_id))
+                    .size(11)
+                    .color(pal.text_muted),
+                rule::horizontal(1),
+                bits_row,
+                rate_row,
+            ]
+            .spacing(7),
+        ));
+
+        let pct = (self.state.volume_scalar * 100.0).round() as u32;
+        col = col.push(card(
+            pal,
+            column![
+                row![
+                    text(self.tr("Громкость и пик-метр", "Master Volume & Peak Meter"))
+                        .size(15)
+                        .color(pal.text_primary),
+                    Space::new().width(Length::Fill),
+                    text(format!("{pct}%"))
+                        .size(16)
+                        .color(if self.state.muted { pal.text_muted } else { pal.accent }),
+                    pill_button(
+                        pal,
+                        if self.state.muted {
+                            self.tr("Звук выкл", "Muted")
+                        } else {
+                            self.tr("Выкл. звук", "Mute")
+                        },
+                        self.state.muted,
+                        Message::ToggleMute,
+                    ),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                slider(0.0..=1.0, self.state.volume_scalar, Message::VolumeChanged).step(0.01_f32),
+                row![
+                    text(self.tr("Пик", "Peak")).size(12).color(pal.text_muted),
+                    progress_bar(0.0..=1.0, self.state.peak_level)
+                        .length(Length::Fill)
+                        .girth(10)
+                        .style(meter_bar_style(pal, self.state.peak_level)),
+                    text(format!("{:.0}%", self.state.peak_level * 100.0))
+                        .size(12)
+                        .color(pal.text_muted)
+                        .width(42),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10),
+        ));
+
+        let mut gain_row = row![
+            text(self.tr("Headphone Gain (Xamp)", "Headphone Gain (Xamp)"))
+                .size(13)
+                .color(pal.text_muted)
+                .width(180),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        for g in HeadphoneGain::ALL {
+            let label = match self.settings.lang {
+                Lang::Ru => g.label_ru(),
+                Lang::En => g.label_en(),
+            };
+            gain_row = gain_row.push(pill_button(
+                pal,
+                label,
+                self.state.headphone_gain == g,
+                Message::SetGain(g),
+            ));
+        }
+
+        let mut filter_row = row![
+            text(self.tr("ESS SABRE DAC Filter", "ESS SABRE DAC Filter"))
+                .size(13)
+                .color(pal.text_muted)
+                .width(180),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        for f in DacFilter::ALL {
+            let label = match self.settings.lang {
+                Lang::Ru => f.label_ru(),
+                Lang::En => f.label_en(),
+            };
+            filter_row = filter_row.push(pill_button(
+                pal,
+                label,
+                self.state.dac_filter == f,
+                Message::SetFilter(f),
+            ));
+        }
+
+        col = col.push(card(
+            pal,
+            column![
+                text(self.tr("Выход, усилитель и ЦАП", "Output, Amp & DAC"))
+                    .size(15)
+                    .color(pal.text_primary),
+                row![
+                    text(self.tr("Активный выход", "Active Output"))
+                        .size(13)
+                        .color(pal.text_muted)
+                        .width(180),
+                    pill_button(
+                        pal,
+                        match self.settings.lang {
+                            Lang::Ru => OutputMode::Speakers.label_ru(),
+                            Lang::En => OutputMode::Speakers.label_en(),
+                        },
+                        self.state.output_mode == OutputMode::Speakers,
+                        Message::SetOutput(OutputMode::Speakers),
+                    ),
+                    pill_button(
+                        pal,
+                        match self.settings.lang {
+                            Lang::Ru => OutputMode::Headphones.label_ru(),
+                            Lang::En => OutputMode::Headphones.label_en(),
+                        },
+                        self.state.output_mode == OutputMode::Headphones,
+                        Message::SetOutput(OutputMode::Headphones),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                rule::horizontal(1),
+                gain_row,
+                filter_row,
+            ]
+            .spacing(10),
+        ));
+
+        col = col.push(card(
+            pal,
+            column![
+                text(self.tr(
+                    "Режим обработки (общий для всей карты)",
+                    "Processing Mode (Card-wide)",
+                ))
+                .size(15)
+                .color(pal.text_primary),
+                row![
+                    text(self.tr("Direct Mode", "Direct Mode"))
+                        .size(13)
+                        .color(pal.text_muted)
+                        .width(180),
+                    pill_button(
+                        pal,
+                        self.tr("DSP (эффекты, 96 kHz 6ch)", "DSP Mode (96 kHz 6ch)"),
+                        !self.state.direct_mode.is_direct(),
+                        Message::SetDirectMode(DirectModeState::DspMode),
+                    ),
+                    pill_button(
+                        pal,
+                        self.tr(
+                            "Direct Stereo (до 384 kHz 2ch)",
+                            "Direct Stereo (up to 384 kHz 2ch)",
+                        ),
+                        self.state.direct_mode.is_direct(),
+                        Message::SetDirectMode(DirectModeState::DirectMode),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                if self.state.direct_mode.effects_locked() {
+                    text(self.tr(
+                        "Включён Direct Mode (общий для Speakers и Headphones): SBX, эквалайзер и Scout Mode отключены драйвером.",
+                        "Direct Mode is ON (global for Speakers & Headphones): SBX, EQ, and Scout Mode are bypassed by the driver.",
+                    ))
+                    .size(12)
+                    .color(pal.warn_fg)
+                } else {
+                    text(self.tr(
+                        "В DSP-режиме (общий для Speakers и Headphones) доступны SBX, эквалайзер и Scout Mode.",
+                        "In DSP Mode (global for Speakers & Headphones), SBX, EQ, and Scout Mode are active.",
+                    ))
+                    .size(12)
+                    .color(pal.text_muted)
+                },
+            ]
+            .spacing(10),
+        ));
+
+        col.into()
+    }
+
+    fn effect_row<'a>(
+        &self,
+        pal: Palette,
+        label: &'a str,
+        enabled: bool,
+        value: f32,
+        locked: bool,
+        on_toggle: fn(bool) -> Message,
+        on_slide: fn(f32) -> Message,
+    ) -> Element<'a, Message> {
+        let pct = format!("{}%", (value * 100.0).round() as u32);
+        let toggle_el = toggler(enabled)
+            .size(18)
+            .on_toggle_maybe(if locked { None } else { Some(on_toggle) });
+        let ctrl: Element<'a, Message> = if locked {
+            progress_bar(0.0..=1.0, value).length(Length::Fill).girth(8).into()
+        } else {
+            slider(0.0..=1.0, value, on_slide)
+                .step(0.01_f32)
+                .on_release(Message::CommitSbx)
+                .into()
+        };
+        row![
+            toggle_el,
+            text(label)
+                .size(13)
+                .color(if locked { pal.text_muted } else { pal.text_primary })
+                .width(140),
+            ctrl,
+            text(pct)
+                .size(13)
+                .color(if locked { pal.text_muted } else { pal.accent })
+                .width(46),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn view_sbx(&self, pal: Palette) -> Element<'_, Message> {
+        let locked = self.state.direct_mode.effects_locked();
+        let mut col = self.view_alerts(pal).spacing(10);
+
+        if locked {
+            col = col.push(warn_banner(
+                pal,
+                self.tr(
+                    "Direct Mode включён — SBX и Scout Mode заблокированы. Переключитесь в DSP Mode на вкладке «Обзор и тракт».",
+                    "Direct Mode is ON — SBX and Scout Mode are locked. Switch to DSP Mode in 'Status & Output'.",
+                ),
+            ));
+        }
+
+        // Profiles card (inline clipped drawer avoids iced_tiny_skia pick_list scroll artifacts)
+        let profile_names: Vec<String> = self
+            .profiles
+            .iter()
+            .map(CreativeProfile::display_name)
+            .collect();
+        let sel_profile = self
+            .selected_profile_idx
+            .and_then(|i| profile_names.get(i))
+            .cloned()
+            .unwrap_or_else(|| self.tr("Выбрать...", "Select...").to_string());
+
+        let mut profile_card = column![
+            row![
+                text(self.tr("Профили SBX", "SBX Profiles"))
+                    .size(15)
+                    .color(pal.text_primary),
+                Space::new().width(Length::Fill),
+                badge(
+                    format!("{}: {}", self.tr("Доступно", "Loaded"), profile_names.len()),
+                    pal.info_bg,
+                    pal.info_fg,
+                ),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                pill_button(
+                    pal,
+                    format!(
+                        "{sel_profile}  {}",
+                        if self.profile_picker_open { "▲" } else { "▼" }
+                    ),
+                    self.profile_picker_open,
+                    Message::ToggleProfilePicker,
+                ),
+                button(text(self.tr("Применить", "Apply")).size(13))
+                    .padding([7, 14])
+                    .on_press_maybe(if locked || self.selected_profile_idx.is_none() {
+                        None
+                    } else {
+                        Some(Message::ApplySelectedProfile)
+                    }),
+                Space::new().width(12),
+                text_input(
+                    self.tr("Имя нового профиля...", "New profile name..."),
+                    &self.new_profile_name,
+                )
+                .on_input(Message::NewProfileNameChanged)
+                .width(Length::Fill),
+                button(text(self.tr("Сохранить", "Save")).size(13))
+                    .padding([7, 14])
+                    .on_press(Message::SaveCustomProfile),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10);
+
+        if self.profile_picker_open {
+            profile_card = profile_card.push(selector_drawer(
+                pal,
+                self.tr("Поиск профиля...", "Filter profiles..."),
+                &self.profile_filter,
+                &profile_names,
+                self.selected_profile_idx,
+                Message::ProfileFilterChanged,
+                Message::ProfileSelected,
+            ));
+        }
+
+        col = col.push(card(pal, profile_card));
+
+        // Master + Scout Mode card
+        col = col.push(card(
+            pal,
+            row![
+                row![
+                    toggler(self.state.sbx.master_enabled)
+                        .size(20)
+                        .on_toggle_maybe(if locked { None } else { Some(Message::SbxMasterToggled) }),
+                    text(self.tr("SBX Master (THX)", "SBX Master (THX)"))
+                        .size(14)
+                        .color(pal.text_primary),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                Space::new().width(Length::Fill),
+                row![
+                    toggler(self.state.sbx.scout_enabled)
+                        .size(20)
+                        .on_toggle_maybe(if locked { None } else { Some(Message::ScoutToggled) }),
+                    text("Scout Mode").size(14).color(pal.text_primary),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            ]
+            .align_y(Alignment::Center),
+        ));
+
+        // Acoustic Engine parameters
+        let s = &self.state.sbx;
+        let xover_ctrl: Element<'_, Message> = if locked {
+            progress_bar(10.0..=1000.0, s.bass_xover_hz)
+                .length(180)
+                .girth(8)
+                .into()
+        } else {
+            slider(10.0..=1000.0, s.bass_xover_hz, Message::BassXover)
+                .step(1.0_f32)
+                .on_release(Message::CommitSbx)
+                .width(180)
+                .into()
+        };
+
+        let svm_modes = row![
+            text(self.tr("Режим Smart Vol", "Smart Vol Mode"))
+                .size(12)
+                .color(pal.text_muted),
+            pill_button(
+                pal,
+                self.tr("Обычный", "Normal"),
+                s.svm_mode == 0,
+                Message::SvmMode(0),
+            ),
+            pill_button(
+                pal,
+                self.tr("Громкий", "Loud"),
+                s.svm_mode == 1,
+                Message::SvmMode(1),
+            ),
+            pill_button(
+                pal,
+                self.tr("Ночной", "Night"),
+                s.svm_mode == 2,
+                Message::SvmMode(2),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        col = col.push(card(
+            pal,
+            column![
+                text("SBX Acoustic Engine").size(15).color(pal.text_primary),
+                self.effect_row(
+                    pal,
+                    "Surround",
+                    s.surround_enabled,
+                    s.surround_level,
+                    locked,
+                    Message::SurroundToggled,
+                    Message::SurroundLevel,
+                ),
+                self.effect_row(
+                    pal,
+                    "Crystalizer",
+                    s.crystalizer_enabled,
+                    s.crystalizer_level,
+                    locked,
+                    Message::CrystalizerToggled,
+                    Message::CrystalizerLevel,
+                ),
+                self.effect_row(
+                    pal,
+                    "Bass (X-Bass)",
+                    s.bass_enabled,
+                    s.bass_level,
+                    locked,
+                    Message::BassToggled,
+                    Message::BassLevel,
+                ),
+                row![
+                    Space::new().width(188),
+                    text(self.tr("Частота среза (XOver)", "Crossover (XOver)"))
+                        .size(12)
+                        .color(pal.text_muted),
+                    xover_ctrl,
+                    text(format!("{:.0} Hz", s.bass_xover_hz))
+                        .size(12)
+                        .color(pal.text_muted)
+                        .width(64),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                self.effect_row(
+                    pal,
+                    "Smart Volume",
+                    s.svm_enabled,
+                    s.svm_level,
+                    locked,
+                    Message::SvmToggled,
+                    Message::SvmLevel,
+                ),
+                if !locked {
+                    container(svm_modes).padding([0, 0]).into()
+                } else {
+                    Element::from(Space::new().height(0))
+                },
+                self.effect_row(
+                    pal,
+                    "Dialog+",
+                    s.dialog_plus_enabled,
+                    s.dialog_plus_level,
+                    locked,
+                    Message::DialogPlusToggled,
+                    Message::DialogPlusLevel,
+                ),
+            ]
+            .spacing(10),
+        ));
+
+        col.into()
+    }
+
+    fn view_equalizer(&self, pal: Palette) -> Element<'_, Message> {
+        let locked = self.state.direct_mode.effects_locked();
+        let mut col = self.view_alerts(pal).spacing(10);
+
+        if locked {
+            col = col.push(warn_banner(
+                pal,
+                self.tr(
+                    "Direct Mode включён — 10-полосный эквалайзер заблокирован. Переключитесь в DSP Mode.",
+                    "Direct Mode is ON — the 10-band EQ is locked. Switch to DSP Mode.",
+                ),
+            ));
+        }
+
+        let preset_names: Vec<String> = self
+            .eq_presets
+            .iter()
+            .map(CreativeEqPreset::display_name)
+            .collect();
+        let sel_preset = self
+            .selected_eq_preset_idx
+            .and_then(|i| preset_names.get(i))
+            .cloned()
+            .unwrap_or_else(|| self.tr("Выбрать...", "Select...").to_string());
+
+        let mut eq_top = column![
+            row![
+                toggler(self.state.eq.enabled)
+                    .size(20)
+                    .on_toggle_maybe(if locked { None } else { Some(Message::EqToggled) }),
+                text(self.tr("10-полосный эквалайзер", "10-Band Graphic Equalizer"))
+                    .size(15)
+                    .color(pal.text_primary),
+                Space::new().width(Length::Fill),
+                pill_button(
+                    pal,
+                    format!(
+                        "{sel_preset}  {}",
+                        if self.eq_picker_open { "▲" } else { "▼" }
+                    ),
+                    self.eq_picker_open,
+                    Message::ToggleEqPicker,
+                ),
+                button(text(self.tr("Применить", "Apply")).size(13))
+                    .padding([6, 12])
+                    .on_press_maybe(if locked || self.selected_eq_preset_idx.is_none() {
+                        None
+                    } else {
+                        Some(Message::ApplyEqPreset)
+                    }),
+                button(text("Flat").size(13))
+                    .padding([6, 12])
+                    .on_press_maybe(if locked { None } else { Some(Message::ResetEqFlat) }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10);
+
+        if self.eq_picker_open {
+            eq_top = eq_top.push(selector_drawer(
+                pal,
+                self.tr("Поиск EQ-пресета...", "Filter EQ presets..."),
+                &self.eq_filter,
+                &preset_names,
+                self.selected_eq_preset_idx,
+                Message::EqFilterChanged,
+                Message::EqPresetSelected,
+            ));
+        }
+
+        col = col.push(card(
+            pal,
+            eq_top
+                .push(
+                    EqCurveProgram {
+                        bands_db: self.state.eq.bands_db,
+                        preamp_db: self.state.eq.preamp_db,
+                        active: self.state.eq.enabled && !locked,
+                        dark: self.settings.dark_theme,
+                        cache: &self.eq_curve_cache,
+                        _marker: std::marker::PhantomData,
+                    }
+                    .view(),
+                )
+                .push(
+                    row![
+                        text("Preamp").size(13).color(pal.text_muted).width(70),
+                        if locked {
+                            Element::from(
+                                progress_bar(-12.0..=12.0, self.state.eq.preamp_db)
+                                    .length(Length::Fill)
+                                    .girth(8),
+                            )
+                        } else {
+                            Element::from(
+                                slider(-12.0..=12.0, self.state.eq.preamp_db, Message::EqPreampChanged)
+                                    .step(1.0_f32)
+                                    .on_release(Message::CommitEq),
+                            )
+                        },
+                        text(format!("{:+.0} dB", self.state.eq.preamp_db))
+                            .size(13)
+                            .color(pal.accent)
+                            .width(58),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                ),
+        ));
+
+        let mut bands_row = row![].spacing(10).align_y(Alignment::Center);
+        for (idx, label) in EQ_BAND_LABELS.iter().enumerate() {
+            let db = self.state.eq.bands_db[idx];
+            let sl: Element<'_, Message> = if locked {
+                container(
+                    text(format!("{db:+.0}"))
+                        .size(12)
+                        .color(pal.text_muted),
+                )
+                .height(145)
+                .center_y(145)
+                .into()
+            } else {
+                vertical_slider(-24.0..=24.0, db, move |v| Message::EqBandChanged(idx, v))
+                    .step(1.0_f32)
+                    .on_release(Message::CommitEq)
+                    .height(145)
+                    .into()
+            };
+            bands_row = bands_row.push(
+                column![
+                    text(format!("{db:+.0} dB"))
+                        .size(11)
+                        .color(if locked { pal.text_muted } else { pal.accent }),
+                    sl,
+                    text(*label).size(11).color(pal.text_muted),
+                ]
+                .width(Length::Fill)
+                .spacing(6)
+                .align_x(Alignment::Center),
+            );
+        }
+
+        col = col.push(card(pal, bands_row));
+        col.into()
+    }
+
+    fn view_settings(&self, pal: Palette) -> Element<'_, Message> {
+        let mut col = self.view_alerts(pal).spacing(10);
+        let autostart_on = autostart::is_enabled();
+
+        let tray_badge = if self.tray.is_some() {
+            badge(
+                self.tr("Трей активен", "Tray active"),
+                pal.ok_bg,
+                pal.ok_fg,
+            )
+        } else {
+            badge(
+                self.tr("Трей недоступен (только Windows)", "Tray unavailable (Windows only)"),
+                pal.chip_bg,
+                pal.text_muted,
+            )
+        };
+
+        col = col.push(card(
+            pal,
+            column![
+                row![
+                    text(self.tr("Системный трей и автозапуск", "System Tray & Autostart"))
+                        .size(15)
+                        .color(pal.text_primary),
+                    Space::new().width(Length::Fill),
+                    tray_badge,
+                ]
+                .align_y(Alignment::Center),
+                row![
+                    toggler(autostart_on)
+                        .size(18)
+                        .on_toggle(Message::ToggleAutostart),
+                    text(self.tr(
+                        "Запускать вместе с Windows (HKCU\\...\\Run, без прав администратора)",
+                        "Start with Windows (HKCU\\...\\Run, no admin required)",
+                    ))
+                    .size(13)
+                    .color(pal.text_primary),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                row![
+                    toggler(self.settings.minimize_to_tray)
+                        .size(18)
+                        .on_toggle(Message::ToggleMinimizeToTray),
+                    text(self.tr(
+                        "Сворачивать в трей при закрытии окна",
+                        "Minimize to tray when closing the window",
+                    ))
+                    .size(13)
+                    .color(pal.text_primary),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                row![
+                    toggler(self.settings.start_minimized)
+                        .size(18)
+                        .on_toggle(Message::ToggleStartMinimized),
+                    text(self.tr(
+                        "Запускать свёрнутым в трей (--minimized)",
+                        "Start minimized to tray (--minimized)",
+                    ))
+                    .size(13)
+                    .color(pal.text_primary),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                row![
+                    toggler(self.settings.hotkeys_enabled)
+                        .size(18)
+                        .on_toggle(Message::ToggleHotkeys),
+                    text(self.tr(
+                        "Включить глобальные горячие клавиши",
+                        "Enable global hotkeys",
+                    ))
+                    .size(13)
+                    .color(pal.text_primary),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10),
+        ));
+
+        let mut hk_col = column![
+            text(self.tr("Горячие клавиши", "Global Hotkeys"))
+                .size(15)
+                .color(pal.text_primary),
+        ]
+        .spacing(8);
+        for (combo, ru_desc, en_desc) in HOTKEY_SPECS {
+            hk_col = hk_col.push(
+                row![
+                    badge(combo, pal.chip_bg, pal.text_primary),
+                    text(self.tr(ru_desc, en_desc))
+                        .size(13)
+                        .color(pal.text_muted),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            );
+        }
+        if let Some(tray) = &self.tray {
+            for w in tray.warnings() {
+                hk_col = hk_col.push(warn_banner(pal, w.as_str()));
+            }
+        }
+        col = col.push(card(pal, hk_col));
+
+        col = col.push(card(
+            pal,
+            column![
+                text(self.tr("Пути конфигурации", "Configuration Paths"))
+                    .size(14)
+                    .color(pal.text_primary),
+                text(format!("settings.json: {}", settings_path().display()))
+                    .size(12)
+                    .color(pal.text_muted),
+                text(format!("user profiles: {}", user_profiles_dir().display()))
+                    .size(12)
+                    .color(pal.text_muted),
+            ]
+            .spacing(6),
+        ));
+
+        col.into()
+    }
+
+    fn view_diagnostics(&self, pal: Palette) -> Element<'_, Message> {
+        let text_body = if self.probe_text.is_empty() {
+            self.tr(
+                "Нажмите «Запустить read-only probe», чтобы опросить Core Audio и CtxHdC64.dll ISoundCore.",
+                "Click 'Run read-only probe' to inspect Core Audio and CtxHdC64.dll ISoundCore.",
+            )
+            .to_string()
+        } else {
+            self.probe_text.clone()
+        };
+
+        column![card(
+            pal,
+            column![
+                row![
+                    text(self.tr("Read-only диагностика AE-7", "AE-7 Read-Only Diagnostics"))
+                        .size(16)
+                        .color(pal.text_primary),
+                    Space::new().width(Length::Fill),
+                    button(
+                        text(self.tr("Запустить read-only probe", "Run read-only probe")).size(13),
+                    )
+                    .padding([8, 14])
+                    .on_press(Message::RunProbe),
+                ]
+                .align_y(Alignment::Center),
+                container(text(text_body).size(12).color(pal.text_primary))
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(pal.bg)),
+                        border: Border {
+                            color: pal.border,
+                            width: 1.0,
+                            radius: border::radius(6.0),
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .spacing(12),
+        )]
+        .into()
+    }
+}
+
+/// Inline clipped selector drawer (2-column scrollable grid + search filter).
+/// Avoids `iced::widget::pick_list` overlay scrolling glitches under `tiny-skia`.
+fn selector_drawer<'a>(
+    pal: Palette,
+    placeholder: &'static str,
+    filter: &'a str,
+    items: &[String],
+    selected_idx: Option<usize>,
+    on_filter: fn(String) -> Message,
+    on_select: fn(String) -> Message,
+) -> Element<'a, Message> {
+    let needle = filter.trim().to_ascii_lowercase();
+    let matched: Vec<(usize, String)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| needle.is_empty() || name.to_ascii_lowercase().contains(&needle))
+        .map(|(idx, name)| (idx, name.clone()))
+        .collect();
+
+    let mut grid = column![].spacing(6).width(Length::Fill);
+    for pair in matched.chunks(2) {
+        let mut r = row![].spacing(6).width(Length::Fill);
+        for (idx, name) in pair {
+            let active = selected_idx == Some(*idx);
+            let btn_label = name.clone();
+            let msg_val = name.clone();
+            r = r.push(
+                button(text(btn_label).size(12.5))
+                    .width(Length::FillPortion(1))
+                    .padding([7, 10])
+                    .on_press(on_select(msg_val))
+                    .style(move |_, status| {
+                        let bg = if active {
+                            pal.accent
+                        } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                            pal.chip_hover
+                        } else {
+                            pal.chip_bg
+                        };
+                        button::Style {
+                            background: Some(Background::Color(bg)),
+                            text_color: if active { Color::WHITE } else { pal.text_primary },
+                            border: Border {
+                                color: if active { pal.accent } else { pal.border },
+                                width: 1.0,
+                                radius: border::radius(6.0),
+                            },
+                            ..Default::default()
+                        }
+                    }),
+            );
+        }
+        if pair.len() == 1 {
+            r = r.push(Space::new().width(Length::FillPortion(1)));
+        }
+        grid = grid.push(r);
+    }
+
+    container(
+        column![
+            text_input(placeholder, filter).on_input(on_filter).size(12.5).padding([6, 10]),
+            container(scrollable(container(grid).padding([2, 10])))
+                .height(Length::Fixed(210.0))
+                .width(Length::Fill)
+                .clip(true),
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(pal.bg)),
+        border: Border {
+            color: pal.border,
+            width: 1.0,
+            radius: border::radius(8.0),
+        },
+        ..Default::default()
+    })
+    .into()
+}

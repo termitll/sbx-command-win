@@ -1,0 +1,27 @@
+# Build artifacts
+target/
+dist/
+*.exe
+*.lib
+*.pdb
+*.ilk
+*.exp
+
+# Proprietary Creative binaries & raw dumps (NEVER commit)
+*.sys
+*.dll
+*.hda
+*.cat
+*.pnf
+*.reg
+*.dmp
+*re-dump*
+probe-*-out.txt
+ae7-typelib-out.txt
+ae7-sc-probe*.txt
+
+# Local user configs / IDE
+.vscode/
+.idea/
+*.local.json
+*.bak

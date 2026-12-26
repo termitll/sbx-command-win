@@ -1,0 +1,191 @@
+//! Disk loading/saving for user profiles and read-only discovery of Creative AE-7 presets.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::schema::{CreativeEqPreset, CreativeProfile};
+
+/// App-owned user profiles directory (`%AppData%\sbx-command-win\profiles` or `$XDG_CONFIG_HOME`).
+pub fn user_profiles_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("sbx-command-win").join("profiles");
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg).join("sbx-command-win").join("profiles");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("sbx-command-win")
+            .join("profiles");
+    }
+    PathBuf::from("profiles")
+}
+
+/// Candidate Creative AE-7 profile directories (read-only).
+pub fn creative_ae7_profile_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        let p = PathBuf::from(pd).join(r"Creative\SBCommand\Product\AE7\Profiles");
+        if p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+        let root = PathBuf::from(lad).join("Creative");
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let p = entry.path().join(r"Product\AE7\Profiles");
+                if p.is_dir() {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Candidate Creative AE-7 EQ preset directories (read-only).
+pub fn creative_ae7_eq_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        let p = PathBuf::from(pd).join(r"Creative\SBCommand\Product\AE7\Presets\EQ");
+        if p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+        let root = PathBuf::from(lad).join("Creative");
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let p = entry.path().join(r"Product\AE7\Presets\EQ");
+                if p.is_dir() {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+pub fn load_profile(path: &Path) -> io::Result<CreativeProfile> {
+    let raw = fs::read_to_string(path)?;
+    serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+pub fn save_profile(path: &Path, profile: &CreativeProfile) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(profile)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    fs::write(path, json)
+}
+
+pub fn load_profiles_from_dir(dir: &Path) -> Vec<CreativeProfile> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            && let Ok(profile) = load_profile(&path)
+        {
+            out.push(profile);
+        }
+    }
+    out.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.display_name().cmp(&b.display_name())));
+    out
+}
+
+pub fn load_eq_presets_from_dir(dir: &Path) -> Vec<CreativeEqPreset> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            && let Ok(raw) = fs::read_to_string(&path)
+            && let Ok(preset) = serde_json::from_str::<CreativeEqPreset>(raw.trim_start_matches('\u{feff}'))
+        {
+            out.push(preset);
+        }
+    }
+    out.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.display_name().cmp(&b.display_name())));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sbx_win_core::model::{OutputMode, SbxSettings};
+
+    #[test]
+    fn parses_real_ae7_gaming_profile_schema() {
+        let sample = r#"{
+            "Version":"1.0.0.0","Type":0,"Id":"Gaming","Name":"Gaming",
+            "DescriptionShort":"","DescriptionLong":"","Product":"AE7",
+            "Order":10,"SpeakerMethod":0,
+            "Settings":[
+                {"Type":0,"Surround":{"Enable":false,"Level":0.67,"Mode":0},"Crystalizer":{"Enable":false,"Level":0.3},"Bass":{"Enable":false,"Level":0.1,"XOver":80.0,"SubWooferGain":false},"SVM":{"Enable":false,"Level":0.74,"Mode":0,"PlusMode":0},"DialogPlus":{"Enable":false,"Level":0.5,"Mode":0},"Scout":{"Enable":false},"SBXMaster":{"Enable":false,"SurroundEnable":true,"CrystalizerEnable":true,"XBassEnable":true,"SVMEnable":true,"DialogPlusEnable":false}},
+                {"Type":1,"Surround":{"Enable":false,"Level":0.67,"Mode":0},"Crystalizer":{"Enable":false,"Level":0.3},"Bass":{"Enable":false,"Level":0.1,"XOver":80.0,"SubWooferGain":false},"SVM":{"Enable":false,"Level":0.74,"Mode":0,"PlusMode":0},"DialogPlus":{"Enable":false,"Level":0.5,"Mode":0},"Scout":{"Enable":false},"SBXMaster":{"Enable":true,"SurroundEnable":true,"CrystalizerEnable":true,"XBassEnable":true,"SVMEnable":true,"DialogPlusEnable":false}}
+            ]
+        }"#;
+        let profile: CreativeProfile = serde_json::from_str(sample).unwrap();
+        assert_eq!(profile.id, "Gaming");
+        let hp = profile.to_sbx_settings(OutputMode::Headphones).unwrap();
+        assert!(hp.master_enabled);
+        assert!((hp.surround_level - 0.67).abs() < 1e-6);
+        assert!((hp.crystalizer_level - 0.30).abs() < 1e-6);
+        assert!((hp.bass_xover_hz - 80.0).abs() < 1e-6);
+        let spk = profile.to_sbx_settings(OutputMode::Speakers).unwrap();
+        assert!(!spk.master_enabled);
+    }
+
+    #[test]
+    fn parses_real_ae7_eq_preset_schema() {
+        let sample = r#"{
+            "Version":"1.0.0.0","Product":"AE7","Id":"Gaming","Name":"","Type":0,"Order":120,
+            "Settings":[
+                {"Type":"Speaker","Unit":"dB","PreAmp":0.0,"Bands":[
+                    {"Frequency":31,"Value":0},{"Frequency":62,"Value":0},{"Frequency":125,"Value":3},
+                    {"Frequency":250,"Value":-2},{"Frequency":500,"Value":0},{"Frequency":1000,"Value":3},
+                    {"Frequency":2000,"Value":0},{"Frequency":4000,"Value":0},{"Frequency":8000,"Value":3},
+                    {"Frequency":16000,"Value":2}
+                ]}
+            ]
+        }"#;
+        let preset: CreativeEqPreset = serde_json::from_str(sample).unwrap();
+        let eq = preset.to_eq_state(OutputMode::Speakers).unwrap();
+        assert_eq!(eq.preset_name, "Gaming");
+        assert_eq!(eq.bands_db[2], 3.0);
+        assert_eq!(eq.bands_db[3], -2.0);
+        assert_eq!(eq.bands_db[9], 2.0);
+    }
+
+    #[test]
+    fn roundtrip_profile_save_and_load() {
+        let dir = std::env::temp_dir().join("sbx_win_profiles_test");
+        let path = dir.join("custom.json");
+        let profile = CreativeProfile::from_sbx("custom", "Custom", &SbxSettings::default());
+        save_profile(&path, &profile).unwrap();
+        let loaded = load_profile(&path).unwrap();
+        assert_eq!(loaded.id, "custom");
+        assert_eq!(loaded.settings.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_or_null_profile_names_fall_back_to_pretty_id() {
+        let empty = r#"{"Id":"AdventureAndAction","Name":"","Settings":[]}"#;
+        let null_name = r#"{"Id":"FPS","Name":null,"Settings":[]}"#;
+        let p1: CreativeProfile = serde_json::from_str(empty).unwrap();
+        let p2: CreativeProfile = serde_json::from_str(null_name).unwrap();
+        assert_eq!(p1.display_name(), "Adventure And Action");
+        assert_eq!(p2.display_name(), "FPS");
+    }
+}

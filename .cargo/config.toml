@@ -1,0 +1,4 @@
+# Link the MSVC C/C++ runtime statically into Windows release/debug binaries
+# so sbx-command-win.exe runs on clean Windows 11 systems without VC++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
