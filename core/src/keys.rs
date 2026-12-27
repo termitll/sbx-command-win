@@ -34,17 +34,71 @@ impl PropKey {
     }
 }
 
-/// Creative PCI controller & HDA codec hardware identifiers for Sound Blaster AE-7 (`0x0081`).
+/// Creative PCI controller & HDA codec hardware identifiers from `oem92.inf` (`6.0.105.65`).
 pub mod hw_ids {
     pub const PCI_VENDOR_ID: u16 = 0x1102;
     pub const PCI_DEVICE_IDS: [u16; 2] = [0x0010, 0x0012];
     pub const HDA_DEVICE_IDS: [u16; 3] = [0x0011, 0x0013, 0x0015];
+    pub const SUBSYS_AE5: u16 = 0x0051;
+    pub const SUBSYS_AE3: u16 = 0x0061;
+    pub const SUBSYS_AE9: u16 = 0x0071;
+    pub const SUBSYS_AE9_PE: u16 = 0x0073;
     pub const SUBSYS_AE7: u16 = 0x0081;
+    pub const SUBSYS_AE5_PLUS: u16 = 0x0191;
     pub const PCI_SUBSYS_STR: &str = "SUBSYS_00811102";
     pub const HDA_SUBSYS_STR: &str = "SUBSYS_11020081";
     pub const FRIENDLY_NAME_MARKER: &str = "Sound Blaster AE-7";
+    pub const GENERIC_SB_MARKER: &str = "Sound Blaster";
     pub const EXPECTED_DRIVER_INF: &str = "oem92.inf";
     pub const EXPECTED_DRIVER_VERSION: &str = "6.0.105.65";
+
+    /// Hardware descriptor for a `SoundCore3D.NTAMD64` card declared in `oem92.inf`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct AeModelSpec {
+        pub subsys_id: u16,
+        pub friendly_name: &'static str,
+        pub product_dir: &'static str,
+        pub verified: bool,
+    }
+
+    pub const AE_SERIES_MODELS: &[AeModelSpec] = &[
+        AeModelSpec {
+            subsys_id: SUBSYS_AE7,
+            friendly_name: "Sound Blaster AE-7",
+            product_dir: "AE7",
+            verified: true,
+        },
+        AeModelSpec {
+            subsys_id: SUBSYS_AE5_PLUS,
+            friendly_name: "Sound BlasterX AE-5 Plus",
+            product_dir: "AE5Plus",
+            verified: false,
+        },
+        AeModelSpec {
+            subsys_id: SUBSYS_AE5,
+            friendly_name: "Sound BlasterX AE-5",
+            product_dir: "AE5",
+            verified: false,
+        },
+        AeModelSpec {
+            subsys_id: SUBSYS_AE3,
+            friendly_name: "Sound BlasterX AE-3",
+            product_dir: "AE3",
+            verified: false,
+        },
+        AeModelSpec {
+            subsys_id: SUBSYS_AE9_PE,
+            friendly_name: "Sound Blaster AE-9PE",
+            product_dir: "AE9PE",
+            verified: false,
+        },
+        AeModelSpec {
+            subsys_id: SUBSYS_AE9,
+            friendly_name: "Sound Blaster AE-9",
+            product_dir: "AE9",
+            verified: false,
+        },
+    ];
 }
 
 /// Creative COM class & interface GUIDs embedded in `CtxHdC64.dll` (`CtHdaCtlLib`).

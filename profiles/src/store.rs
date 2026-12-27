@@ -85,22 +85,31 @@ pub fn user_profiles_dir() -> PathBuf {
     PathBuf::from("profiles")
 }
 
-/// Candidate Creative AE-7 profile directories (read-only).
-pub fn creative_ae7_profile_dirs() -> Vec<PathBuf> {
+fn creative_product_subdirs(product_hints: &[&str], leaf: &str) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(pd) = std::env::var("ProgramData") {
-        let p = PathBuf::from(pd).join(r"Creative\SBCommand\Product\AE7\Profiles");
-        if p.is_dir() {
-            dirs.push(p);
+    for hint in product_hints {
+        if hint.is_empty() || !hint.chars().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
         }
-    }
-    if let Ok(lad) = std::env::var("LOCALAPPDATA") {
-        let root = PathBuf::from(lad).join("Creative");
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let p = entry.path().join(r"Product\AE7\Profiles");
-                if p.is_dir() {
-                    dirs.push(p);
+        if let Ok(pd) = std::env::var("ProgramData") {
+            let p = PathBuf::from(pd)
+                .join("Creative")
+                .join("SBCommand")
+                .join("Product")
+                .join(hint)
+                .join(leaf);
+            if p.is_dir() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+        if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+            let root = PathBuf::from(lad).join("Creative");
+            if let Ok(entries) = fs::read_dir(root) {
+                for entry in entries.flatten().take(MAX_FILES_PER_DIR) {
+                    let p = entry.path().join("Product").join(hint).join(leaf);
+                    if p.is_dir() && !dirs.contains(&p) {
+                        dirs.push(p);
+                    }
                 }
             }
         }
@@ -108,27 +117,24 @@ pub fn creative_ae7_profile_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Candidate Creative profile directories for the given product folder hints (read-only).
+pub fn creative_product_profile_dirs(product_hints: &[&str]) -> Vec<PathBuf> {
+    creative_product_subdirs(product_hints, "Profiles")
+}
+
+/// Candidate Creative EQ preset directories for the given product folder hints (read-only).
+pub fn creative_product_eq_dirs(product_hints: &[&str]) -> Vec<PathBuf> {
+    creative_product_subdirs(product_hints, r"Presets\EQ")
+}
+
+/// Candidate Creative AE-7 profile directories (read-only).
+pub fn creative_ae7_profile_dirs() -> Vec<PathBuf> {
+    creative_product_profile_dirs(&["AE7"])
+}
+
 /// Candidate Creative AE-7 EQ preset directories (read-only).
 pub fn creative_ae7_eq_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(pd) = std::env::var("ProgramData") {
-        let p = PathBuf::from(pd).join(r"Creative\SBCommand\Product\AE7\Presets\EQ");
-        if p.is_dir() {
-            dirs.push(p);
-        }
-    }
-    if let Ok(lad) = std::env::var("LOCALAPPDATA") {
-        let root = PathBuf::from(lad).join("Creative");
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let p = entry.path().join(r"Product\AE7\Presets\EQ");
-                if p.is_dir() {
-                    dirs.push(p);
-                }
-            }
-        }
-    }
-    dirs
+    creative_product_eq_dirs(&["AE7"])
 }
 
 pub fn load_profile(path: &Path) -> io::Result<CreativeProfile> {

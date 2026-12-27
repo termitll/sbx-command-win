@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::backend::{Ae7Backend, BackendError, BackendKind, BackendResult, ProbeReport};
 use crate::model::{
-    Ae7State, AudioQuality, DacFilter, DirectModeState, EqState, HeadphoneGain, OutputMode,
-    SbxSettings,
+    Ae7State, AudioQuality, DacFilter, DeviceCapabilities, DeviceInfo, DirectModeState, EqState,
+    HeadphoneGain, OutputMode, SbxSettings,
 };
-use crate::win::core_audio::{ComGuard, CoreAudioEndpoint, find_ae7_endpoint};
+use crate::win::core_audio::{ComGuard, CoreAudioEndpoint, find_ae_endpoint, list_ae_devices};
 use crate::win::sound_core::{EventSubscription, SoundCoreClient};
 use crate::win::sound_core_abi::{CONTEXT_CURRENT, feature, param_malcolm, param_processing};
 
@@ -22,16 +22,32 @@ pub struct WinAe7Backend {
     /// Must drop BEFORE `sound_core` so `UnregisterEventCallback` runs while `ISoundCore` is valid.
     event_sub: Option<EventSubscription>,
     sound_core: Option<SoundCoreClient>,
+    caps: DeviceCapabilities,
     dirty: Arc<AtomicBool>,
     init_warnings: Vec<String>,
 }
 
 impl WinAe7Backend {
+    pub fn list_devices() -> BackendResult<Vec<DeviceInfo>> {
+        let _com = ComGuard::init_sta();
+        list_ae_devices()
+    }
+
     pub fn open() -> BackendResult<Self> {
+        Self::open_with_selector(None)
+    }
+
+    pub fn open_with_selector(selector: Option<&str>) -> BackendResult<Self> {
         let com = ComGuard::init_sta();
-        let endpoint = find_ae7_endpoint()?;
+        let endpoint = find_ae_endpoint(selector)?;
         let dirty = Arc::new(AtomicBool::new(false));
         let mut init_warnings = Vec::new();
+        if !endpoint.model.is_verified() {
+            init_warnings.push(format!(
+                "Experimental device support: {} (only AE-7 is hardware-verified; please share --probe-file output).",
+                endpoint.model.display_name()
+            ));
+        }
         let sound_core = match SoundCoreClient::create() {
             Ok(mut sc) => match sc.bind_endpoint(&endpoint.id) {
                 Ok(()) => Some(sc),
@@ -45,6 +61,10 @@ impl WinAe7Backend {
                 None
             }
         };
+        let caps = sound_core
+            .as_ref()
+            .map(SoundCoreClient::probe_capabilities)
+            .unwrap_or_else(DeviceCapabilities::none);
         let event_sub = if let Some(sc) = &sound_core {
             match sc.subscribe_events(Arc::clone(&dirty)) {
                 Ok(sub) => Some(sub),
@@ -62,6 +82,7 @@ impl WinAe7Backend {
             endpoint,
             event_sub,
             sound_core,
+            caps,
             dirty,
             init_warnings,
         })
@@ -74,6 +95,9 @@ impl WinAe7Backend {
     }
 
     fn detect_direct_mode(&self, sc: &SoundCoreClient) -> DirectModeState {
+        if !self.caps.has_direct_mode {
+            return DirectModeState::DspMode;
+        }
         let ctx = sc.get_context().unwrap_or(CONTEXT_CURRENT);
         // On AE-7, `Processing Control` exposes `SpeakerConfig` (param 0), NOT params 7/8:
         //   0x90000000 = Direct Stereo (2ch up to 384 kHz)
@@ -107,6 +131,8 @@ impl Ae7Backend for WinAe7Backend {
         let mut state = Ae7State {
             endpoint_id: self.endpoint.id.clone(),
             endpoint_name: self.endpoint.friendly_name.clone(),
+            card_model: self.endpoint.model,
+            caps: self.caps,
             driver_version: None,
             sound_core_attached: self.sound_core.is_some(),
             is_default_render: self.endpoint.is_default_render,
@@ -122,7 +148,9 @@ impl Ae7Backend for WinAe7Backend {
         if let Some(sc) = &self.sound_core {
             let ctx = sc.get_context().unwrap_or(CONTEXT_CURRENT);
             state.direct_mode = self.detect_direct_mode(sc);
-            if let Ok(v) = sc.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::MULTIPLEX_OUTPUT) {
+            if self.caps.has_output_select
+                && let Ok(v) = sc.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::MULTIPLEX_OUTPUT)
+            {
                 // Verified on live AE-7 (`ae7-sc-probe-v2.txt` + user confirmation):
                 // `EnumMultiOutputs` = [1, 0], default = 1 (Speakers), current = 0 (Headphones).
                 state.output_mode = if v.as_u32() == 0 {
@@ -131,20 +159,24 @@ impl Ae7Backend for WinAe7Backend {
                     OutputMode::Speakers
                 };
             }
-            if let Ok(v) =
-                sc.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::HEADPHONE_LOAD_SELECT)
+            if self.caps.has_hp_gain
+                && let Ok(v) = sc.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::HEADPHONE_LOAD_SELECT)
                 && let Some(gain) = HeadphoneGain::from_raw(v.as_u32())
             {
                 state.headphone_gain = gain;
             }
-            if let Ok(v) =
-                sc.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::DAC_FILTER_TYPE_SELECT)
+            if self.caps.has_dac_filter
+                && let Ok(v) = sc.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::DAC_FILTER_TYPE_SELECT)
                 && let Some(filter) = DacFilter::from_raw(v.as_u32())
             {
                 state.dac_filter = filter;
             }
-            state.sbx = sc.read_sbx_settings();
-            state.eq = sc.read_eq_state();
+            if self.caps.has_any_sbx() || self.caps.has_scout {
+                state.sbx = sc.read_sbx_settings();
+            }
+            if self.caps.has_eq {
+                state.eq = sc.read_eq_state();
+            }
         } else {
             // Infer Direct vs DSP heuristically from WASAPI mix format when read-only.
             state.direct_mode = if state.mix_format.channels == 2 && state.mix_format.sample_rate_hz >= 192_000 {
@@ -175,6 +207,11 @@ impl Ae7Backend for WinAe7Backend {
     }
 
     fn set_direct_mode(&mut self, mode: DirectModeState) -> BackendResult<()> {
+        if !self.caps.has_direct_mode {
+            return Err(BackendError::NotSupported(
+                "Direct Mode (SpeakerConfig 0x90000000) is not exposed by this card",
+            ));
+        }
         let sc = self.require_sc()?;
         // Verified on AE-7 `ae7-sc-probe.txt` + `05-diff-direct-on-vs-dsp-off.txt`:
         // `SpeakerConfig` (param 0) switches between 0x90000000 (Direct) and 0x80000000 (DSP).
@@ -190,6 +227,11 @@ impl Ae7Backend for WinAe7Backend {
     }
 
     fn set_output_mode(&mut self, output: OutputMode) -> BackendResult<()> {
+        if !self.caps.has_output_select {
+            return Err(BackendError::NotSupported(
+                "Output selection (SelectOutput) is not exposed by this card",
+            ));
+        }
         let sc = self.require_sc()?;
         // Verified on live AE-7: 0 = Headphones, 1 = Speakers.
         let raw = match output {
@@ -200,6 +242,11 @@ impl Ae7Backend for WinAe7Backend {
     }
 
     fn set_headphone_gain(&mut self, gain: HeadphoneGain) -> BackendResult<()> {
+        if !self.caps.has_hp_gain {
+            return Err(BackendError::NotSupported(
+                "Headphone gain (HPLoadSelect) is not exposed by this card",
+            ));
+        }
         let sc = self.require_sc()?;
         sc.set_param_u32_checked(
             feature::MALCOLM_DEVICE_CONTROL,
@@ -209,6 +256,11 @@ impl Ae7Backend for WinAe7Backend {
     }
 
     fn set_dac_filter(&mut self, filter: DacFilter) -> BackendResult<()> {
+        if !self.caps.has_dac_filter {
+            return Err(BackendError::NotSupported(
+                "DAC filter selection (DACFilterTypeSelect) is not exposed by this card",
+            ));
+        }
         let sc = self.require_sc()?;
         sc.set_param_u32_checked(
             feature::MALCOLM_DEVICE_CONTROL,
@@ -232,22 +284,31 @@ impl Ae7Backend for WinAe7Backend {
     }
 
     fn apply_sbx(&mut self, sbx: &SbxSettings) -> BackendResult<()> {
+        if !self.caps.has_any_sbx() {
+            return Err(BackendError::NotSupported("SBX effects are not exposed by this card"));
+        }
         let sc = self.require_sc()?;
         if self.detect_direct_mode(sc).effects_locked() {
             return Err(BackendError::LockedInDirectMode("SBX"));
         }
-        sc.apply_sbx_settings(sbx)
+        sc.apply_sbx_settings(sbx, &self.caps)
     }
 
     fn apply_sbx_delta(&mut self, prev: &SbxSettings, next: &SbxSettings) -> BackendResult<()> {
+        if !self.caps.has_any_sbx() {
+            return Err(BackendError::NotSupported("SBX effects are not exposed by this card"));
+        }
         let sc = self.require_sc()?;
         if self.detect_direct_mode(sc).effects_locked() {
             return Err(BackendError::LockedInDirectMode("SBX"));
         }
-        sc.apply_sbx_settings_delta(Some(prev), next)
+        sc.apply_sbx_settings_delta(Some(prev), next, &self.caps)
     }
 
     fn set_sbx_master(&mut self, enabled: bool) -> BackendResult<()> {
+        if !self.caps.has_sbx_master {
+            return Err(BackendError::NotSupported("SBX Master is not exposed by this card"));
+        }
         let sc = self.require_sc()?;
         if self.detect_direct_mode(sc).effects_locked() {
             return Err(BackendError::LockedInDirectMode("SBX Master"));
@@ -256,6 +317,9 @@ impl Ae7Backend for WinAe7Backend {
     }
 
     fn set_scout_mode(&mut self, enabled: bool) -> BackendResult<()> {
+        if !self.caps.has_scout {
+            return Err(BackendError::NotSupported("Scout Mode is not exposed by this card"));
+        }
         let sc = self.require_sc()?;
         if self.detect_direct_mode(sc).effects_locked() {
             return Err(BackendError::LockedInDirectMode("Scout Mode"));
@@ -264,6 +328,9 @@ impl Ae7Backend for WinAe7Backend {
     }
 
     fn apply_eq(&mut self, eq: &EqState) -> BackendResult<()> {
+        if !self.caps.has_eq {
+            return Err(BackendError::NotSupported("10-band EQ is not exposed by this card"));
+        }
         let sc = self.require_sc()?;
         if self.detect_direct_mode(sc).effects_locked() {
             return Err(BackendError::LockedInDirectMode("EQ"));
@@ -279,6 +346,16 @@ impl Ae7Backend for WinAe7Backend {
         let mut text = String::new();
         text.push_str("=== sbx-command-win Read-Only Hardware Probe ===\n");
         text.push_str(&format!("Backend: {}\n", self.kind().label()));
+        text.push_str(&format!(
+            "Model: {} ({})\n",
+            self.endpoint.model.display_name(),
+            if self.endpoint.model.is_verified() {
+                "verified"
+            } else {
+                "experimental"
+            }
+        ));
+        text.push_str(&format!("Capabilities: {:?}\n", self.caps));
         text.push_str(&format!("Endpoint ID: {}\n", self.endpoint.id));
         text.push_str(&format!("Endpoint Name: {}\n", self.endpoint.friendly_name));
         text.push_str(&format!("Adapter Name: {}\n", self.endpoint.adapter_name));

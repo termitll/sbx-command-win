@@ -2,8 +2,8 @@
 
 use crate::backend::{Ae7Backend, BackendError, BackendKind, BackendResult, ProbeReport};
 use crate::model::{
-    Ae7State, AudioQuality, DacFilter, DirectModeState, EqState, HeadphoneGain, MixFormat,
-    OutputMode, SbxSettings,
+    Ae7State, AudioQuality, CardModel, DacFilter, DeviceCapabilities, DirectModeState, EqState,
+    HeadphoneGain, MixFormat, OutputMode, SbxSettings,
 };
 
 pub struct MockBackend {
@@ -19,10 +19,23 @@ impl Default for MockBackend {
 
 impl MockBackend {
     pub fn new() -> Self {
+        Self::with_model(CardModel::Ae7)
+    }
+
+    pub fn with_model(model: CardModel) -> Self {
         let mut state = Ae7State {
+            card_model: model,
+            endpoint_name: format!("Speakers ({})", model.display_name()),
+            caps: DeviceCapabilities::all(),
             sound_core_attached: false,
             ..Ae7State::default()
         };
+        if !model.is_verified() {
+            state.warnings.push(format!(
+                "Experimental model preview: {} (hardware mappings unverified outside AE-7).",
+                model.display_name()
+            ));
+        }
         state.warnings.push("Mock backend active — no hardware commands are sent.".to_string());
         Self { state, tick: 0 }
     }
@@ -277,5 +290,38 @@ mod tests {
 
         backend.set_sbx_master(true).unwrap();
         assert!(backend.snapshot().unwrap().sbx.master_enabled);
+    }
+
+    #[test]
+    fn card_model_detects_ae_series_and_skips_daughter_codecs() {
+        assert_eq!(
+            CardModel::detect_from_names("Speakers (Sound Blaster AE-7)", "Sound Blaster AE-7"),
+            Some(CardModel::Ae7)
+        );
+        assert_eq!(
+            CardModel::detect_from_names("Speakers (Sound BlasterX AE-5 Plus)", ""),
+            Some(CardModel::Ae5Plus)
+        );
+        assert_eq!(
+            CardModel::detect_from_names("Speakers (Sound BlasterX AE-5)", ""),
+            Some(CardModel::Ae5)
+        );
+        assert_eq!(
+            CardModel::detect_from_names("Speakers (Sound BlasterX AE-3)", ""),
+            Some(CardModel::Ae3)
+        );
+        assert_eq!(
+            CardModel::detect_from_names("Speakers (Sound Blaster AE-9PE)", ""),
+            Some(CardModel::Ae9Pe)
+        );
+        assert_eq!(
+            CardModel::detect_from_names("Speakers (Sound Blaster AE-9)", ""),
+            Some(CardModel::Ae9)
+        );
+        // Secondary MSHDAudio daughter codecs must be skipped.
+        assert_eq!(CardModel::detect_from_names("Sound Blaster AE-9s", ""), None);
+        assert_eq!(CardModel::detect_from_names("Sound Blaster AE-9PEs", ""), None);
+        // Non-Creative endpoints must be ignored.
+        assert_eq!(CardModel::detect_from_names("Realtek(R) Audio", "Realtek High Definition Audio"), None);
     }
 }

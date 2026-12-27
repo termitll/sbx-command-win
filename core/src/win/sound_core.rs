@@ -20,7 +20,7 @@ use windows_core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCW
 
 use crate::backend::{BackendError, BackendResult};
 use crate::keys::com::CTX_HDC64_DRIVERSTORE_GLOB_HINT;
-use crate::model::{EqState, SbxSettings};
+use crate::model::{DeviceCapabilities, EqState, SbxSettings};
 use crate::win::sound_core_abi::{
     CLSID_CT_HDA_MGR, CONTEXT_CURRENT, HARDWARE_INFO_ENDPOINT_ID, ICallback_Vtbl,
     IEventNotify_Vtbl, IID_ICALLBACK, IID_IEVENT_NOTIFY, IID_ISOUND_CORE, ISoundCore_Vtbl,
@@ -507,58 +507,125 @@ impl SoundCoreClient {
         sbx
     }
 
-    pub fn apply_sbx_settings(&self, sbx: &SbxSettings) -> BackendResult<()> {
-        self.apply_sbx_settings_delta(None, sbx)
+    /// Dynamically probe which `ISoundCore` features/parameters exist on the bound card.
+    pub fn probe_capabilities(&self) -> DeviceCapabilities {
+        use std::collections::HashSet;
+
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let features: HashSet<u32> = self.enum_features(ctx).into_iter().map(|(id, _, _)| id).collect();
+        let param_ids = |fid: u32| -> HashSet<u32> {
+            if !features.contains(&fid) {
+                return HashSet::new();
+            }
+            self.enum_params(ctx, fid)
+                .into_iter()
+                .map(|p| p.param_id.param_id)
+                .collect()
+        };
+
+        let proc_params = param_ids(feature::PROCESSING_CONTROL);
+        let dev_params = param_ids(feature::MALCOLM_DEVICE_CONTROL);
+        let master_params = param_ids(feature::EFX_MASTER_CONTROL);
+        let surround_params = param_ids(feature::CMSS3D);
+        let cryst_params = param_ids(feature::CRYSTALIZER);
+        let bass_params = param_ids(feature::XBASS);
+        let svm_params = param_ids(feature::SMART_VOLUME);
+        let dialog_params = param_ids(feature::DIALOG_PLUS);
+        let eq_params = param_ids(feature::GRAPHIC_EQ);
+
+        let has_direct_mode = if proc_params.contains(&param_processing::SPEAKER_CONFIG) {
+            let cfgs = self.enum_u32_items(
+                ctx,
+                feature::PROCESSING_CONTROL,
+                param_processing::ENUM_SPEAKER_CONFIG,
+                param_data_type::ENUM_SPEAKER_CONFIG_DATA,
+            );
+            cfgs.iter()
+                .any(|&(_, mask)| mask == param_processing::SPEAKER_CFG_DIRECT_STEREO)
+        } else {
+            false
+        };
+
+        DeviceCapabilities {
+            has_direct_mode,
+            has_output_select: dev_params.contains(&param_malcolm::MULTIPLEX_OUTPUT),
+            has_hp_gain: dev_params.contains(&param_malcolm::HEADPHONE_LOAD_SELECT),
+            has_dac_filter: dev_params.contains(&param_malcolm::DAC_FILTER_TYPE_SELECT),
+            has_sbx_master: master_params.contains(&param_master::THX_MASTER_ON_OFF),
+            has_scout: master_params.contains(&param_master::SCOUT_MODE_ON_OFF),
+            has_surround: surround_params.contains(&param_surround::ENABLE),
+            has_crystalizer: cryst_params.contains(&param_crystalizer::ENABLE),
+            has_bass: bass_params.contains(&param_xbass::ENABLE),
+            has_svm: svm_params.contains(&param_smart_vol::ENABLE),
+            has_dialog_plus: dialog_params.contains(&param_dialog_plus::ENABLE),
+            has_eq: eq_params.contains(&param_eq::ENABLE)
+                && eq_params.contains(&param_eq::BAND0_GAIN),
+        }
     }
 
-    /// Apply only SBX parameters that differ from `prev` (or all when `prev` is `None`).
+    pub fn apply_sbx_settings(&self, sbx: &SbxSettings, caps: &DeviceCapabilities) -> BackendResult<()> {
+        self.apply_sbx_settings_delta(None, sbx, caps)
+    }
+
+    /// Apply only SBX parameters supported by `caps` that differ from `prev` (or all when `prev` is `None`).
     /// Writes `THXEfx Master OnOff` **last** so enabling child effects cannot flip Master back on
     /// when `master_enabled == false`, and vice versa.
     pub fn apply_sbx_settings_delta(
         &self,
         prev: Option<&SbxSettings>,
         next: &SbxSettings,
+        caps: &DeviceCapabilities,
     ) -> BackendResult<()> {
         let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
         let f_changed = |a: f32, b: f32| (a - b).abs() > 1e-4;
 
-        if prev.is_none_or(|p| p.surround_enabled != next.surround_enabled) {
-            self.set_param_bool_in_ctx(ctx, feature::CMSS3D, param_surround::ENABLE, next.surround_enabled)?;
+        if caps.has_surround {
+            if prev.is_none_or(|p| p.surround_enabled != next.surround_enabled) {
+                self.set_param_bool_in_ctx(ctx, feature::CMSS3D, param_surround::ENABLE, next.surround_enabled)?;
+            }
+            if prev.is_none_or(|p| f_changed(p.surround_level, next.surround_level)) {
+                self.set_param_float_in_ctx(ctx, feature::CMSS3D, param_surround::LEVEL, next.surround_level)?;
+            }
         }
-        if prev.is_none_or(|p| f_changed(p.surround_level, next.surround_level)) {
-            self.set_param_float_in_ctx(ctx, feature::CMSS3D, param_surround::LEVEL, next.surround_level)?;
+        if caps.has_crystalizer {
+            if prev.is_none_or(|p| p.crystalizer_enabled != next.crystalizer_enabled) {
+                self.set_param_bool_in_ctx(ctx, feature::CRYSTALIZER, param_crystalizer::ENABLE, next.crystalizer_enabled)?;
+            }
+            if prev.is_none_or(|p| f_changed(p.crystalizer_level, next.crystalizer_level)) {
+                self.set_param_float_in_ctx(ctx, feature::CRYSTALIZER, param_crystalizer::LEVEL, next.crystalizer_level)?;
+            }
         }
-        if prev.is_none_or(|p| p.crystalizer_enabled != next.crystalizer_enabled) {
-            self.set_param_bool_in_ctx(ctx, feature::CRYSTALIZER, param_crystalizer::ENABLE, next.crystalizer_enabled)?;
+        if caps.has_bass {
+            if prev.is_none_or(|p| p.bass_enabled != next.bass_enabled) {
+                self.set_param_bool_in_ctx(ctx, feature::XBASS, param_xbass::ENABLE, next.bass_enabled)?;
+            }
+            if prev.is_none_or(|p| f_changed(p.bass_level, next.bass_level)) {
+                self.set_param_float_in_ctx(ctx, feature::XBASS, param_xbass::STRENGTH, next.bass_level)?;
+            }
+            if prev.is_none_or(|p| f_changed(p.bass_xover_hz, next.bass_xover_hz)) {
+                self.set_param_float_in_ctx(ctx, feature::XBASS, param_xbass::FREQ_HZ, next.bass_xover_hz)?;
+            }
         }
-        if prev.is_none_or(|p| f_changed(p.crystalizer_level, next.crystalizer_level)) {
-            self.set_param_float_in_ctx(ctx, feature::CRYSTALIZER, param_crystalizer::LEVEL, next.crystalizer_level)?;
+        if caps.has_svm {
+            if prev.is_none_or(|p| p.svm_enabled != next.svm_enabled) {
+                self.set_param_bool_in_ctx(ctx, feature::SMART_VOLUME, param_smart_vol::ENABLE, next.svm_enabled)?;
+            }
+            if prev.is_none_or(|p| f_changed(p.svm_level, next.svm_level)) {
+                self.set_param_float_in_ctx(ctx, feature::SMART_VOLUME, param_smart_vol::STRENGTH, next.svm_level)?;
+            }
+            if prev.is_none_or(|p| p.svm_mode.min(2) != next.svm_mode.min(2)) {
+                self.set_param_u32_in_ctx(ctx, feature::SMART_VOLUME, param_smart_vol::MODE, next.svm_mode.min(2))?;
+            }
         }
-        if prev.is_none_or(|p| p.bass_enabled != next.bass_enabled) {
-            self.set_param_bool_in_ctx(ctx, feature::XBASS, param_xbass::ENABLE, next.bass_enabled)?;
+        if caps.has_dialog_plus {
+            if prev.is_none_or(|p| p.dialog_plus_enabled != next.dialog_plus_enabled) {
+                self.set_param_bool_in_ctx(ctx, feature::DIALOG_PLUS, param_dialog_plus::ENABLE, next.dialog_plus_enabled)?;
+            }
+            if prev.is_none_or(|p| f_changed(p.dialog_plus_level, next.dialog_plus_level)) {
+                self.set_param_float_in_ctx(ctx, feature::DIALOG_PLUS, param_dialog_plus::STRENGTH, next.dialog_plus_level)?;
+            }
         }
-        if prev.is_none_or(|p| f_changed(p.bass_level, next.bass_level)) {
-            self.set_param_float_in_ctx(ctx, feature::XBASS, param_xbass::STRENGTH, next.bass_level)?;
-        }
-        if prev.is_none_or(|p| f_changed(p.bass_xover_hz, next.bass_xover_hz)) {
-            self.set_param_float_in_ctx(ctx, feature::XBASS, param_xbass::FREQ_HZ, next.bass_xover_hz)?;
-        }
-        if prev.is_none_or(|p| p.svm_enabled != next.svm_enabled) {
-            self.set_param_bool_in_ctx(ctx, feature::SMART_VOLUME, param_smart_vol::ENABLE, next.svm_enabled)?;
-        }
-        if prev.is_none_or(|p| f_changed(p.svm_level, next.svm_level)) {
-            self.set_param_float_in_ctx(ctx, feature::SMART_VOLUME, param_smart_vol::STRENGTH, next.svm_level)?;
-        }
-        if prev.is_none_or(|p| p.svm_mode.min(2) != next.svm_mode.min(2)) {
-            self.set_param_u32_in_ctx(ctx, feature::SMART_VOLUME, param_smart_vol::MODE, next.svm_mode.min(2))?;
-        }
-        if prev.is_none_or(|p| p.dialog_plus_enabled != next.dialog_plus_enabled) {
-            self.set_param_bool_in_ctx(ctx, feature::DIALOG_PLUS, param_dialog_plus::ENABLE, next.dialog_plus_enabled)?;
-        }
-        if prev.is_none_or(|p| f_changed(p.dialog_plus_level, next.dialog_plus_level)) {
-            self.set_param_float_in_ctx(ctx, feature::DIALOG_PLUS, param_dialog_plus::STRENGTH, next.dialog_plus_level)?;
-        }
-        if prev.is_none_or(|p| p.master_enabled != next.master_enabled) {
+        if caps.has_sbx_master && prev.is_none_or(|p| p.master_enabled != next.master_enabled) {
             self.set_param_bool_in_ctx(
                 ctx,
                 feature::EFX_MASTER_CONTROL,

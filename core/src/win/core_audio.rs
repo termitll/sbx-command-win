@@ -25,8 +25,7 @@ use core::ffi::c_void;
 use core::marker::PhantomData;
 
 use crate::backend::{BackendError, BackendResult};
-use crate::keys::hw_ids::FRIENDLY_NAME_MARKER;
-use crate::model::{AudioQuality, MixFormat};
+use crate::model::{AudioQuality, CardModel, DeviceInfo, MixFormat};
 
 /// `PKEY_AudioEngine_DeviceFormat` (`{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0`).
 const PKEY_AUDIO_ENGINE_DEVICE_FORMAT: PROPERTYKEY = PROPERTYKEY {
@@ -177,11 +176,12 @@ impl Drop for ComGuard {
     }
 }
 
-/// Discovered Sound Blaster AE-7 Render endpoint.
+/// Discovered Sound Blaster AE-series Render endpoint.
 pub struct CoreAudioEndpoint {
     pub id: String,
     pub friendly_name: String,
     pub adapter_name: String,
+    pub model: CardModel,
     pub is_default_render: bool,
     device: IMMDevice,
 }
@@ -215,8 +215,9 @@ fn device_id(dev: &IMMDevice) -> BackendResult<String> {
     Ok(s)
 }
 
-/// Enumerate active Render endpoints and locate the Creative Sound Blaster AE-7 endpoint.
-pub fn find_ae7_endpoint() -> BackendResult<CoreAudioEndpoint> {
+/// Enumerate all active Render endpoints matching supported Sound Blaster models
+/// (primary `oem92.inf` AE-series first, excluding `AE-9s`/`AE-9PEs` `MSHDAudio` codecs).
+pub fn enumerate_ae_endpoints() -> BackendResult<(Vec<CoreAudioEndpoint>, Vec<String>)> {
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(|e| {
             BackendError::ComFailure {
@@ -242,7 +243,8 @@ pub fn find_ae7_endpoint() -> BackendResult<CoreAudioEndpoint> {
         detail: e.message(),
     })?;
 
-    let mut fallback_list = Vec::new();
+    let mut matched = Vec::new();
+    let mut seen_names = Vec::new();
     for idx in 0..count {
         let Ok(dev) = (unsafe { collection.Item(idx) }) else {
             continue;
@@ -260,22 +262,74 @@ pub fn find_ae7_endpoint() -> BackendResult<CoreAudioEndpoint> {
             .and_then(|s| read_prop_string(s, &PKEY_DeviceInterface_FriendlyName))
             .unwrap_or_default();
 
-        if friendly.contains(FRIENDLY_NAME_MARKER) || adapter.contains(FRIENDLY_NAME_MARKER) {
-            return Ok(CoreAudioEndpoint {
+        if let Some(model) = CardModel::detect_from_names(&friendly, &adapter) {
+            matched.push(CoreAudioEndpoint {
                 is_default_render: default_id.as_deref() == Some(id.as_str()),
                 id,
                 friendly_name: friendly,
                 adapter_name: adapter,
+                model,
                 device: dev,
             });
+        } else {
+            seen_names.push(friendly);
         }
-        fallback_list.push(friendly);
     }
 
-    Err(BackendError::DeviceNotFound(format!(
-        "No active Render endpoint matched '{FRIENDLY_NAME_MARKER}'. Seen: {}",
-        fallback_list.join(", ")
-    )))
+    // Prefer: explicit AE-series > Generic, verified AE-7 first on ties, non-SPDIF > SPDIF, default render > non-default.
+    matched.sort_by_key(|ep| {
+        let is_spdif = ep.friendly_name.to_ascii_lowercase().contains("spdif");
+        (
+            !ep.model.is_ae_series(),
+            !ep.model.is_verified(),
+            is_spdif,
+            !ep.is_default_render,
+            ep.friendly_name.clone(),
+        )
+    });
+
+    Ok((matched, seen_names))
+}
+
+/// List metadata for all active supported Sound Blaster Render endpoints.
+pub fn list_ae_devices() -> BackendResult<Vec<DeviceInfo>> {
+    let (eps, _) = enumerate_ae_endpoints()?;
+    Ok(eps
+        .into_iter()
+        .map(|ep| DeviceInfo {
+            id: ep.id,
+            friendly_name: ep.friendly_name,
+            adapter_name: ep.adapter_name,
+            model: ep.model,
+            is_default_render: ep.is_default_render,
+        })
+        .collect())
+}
+
+/// Locate the preferred supported Sound Blaster endpoint, optionally filtered by endpoint ID or model code.
+pub fn find_ae_endpoint(selector: Option<&str>) -> BackendResult<CoreAudioEndpoint> {
+    let (endpoints, seen_names) = enumerate_ae_endpoints()?;
+    if endpoints.is_empty() {
+        return Err(BackendError::DeviceNotFound(format!(
+            "No active Sound Blaster AE-series Render endpoint found. Seen: {}",
+            seen_names.join(", ")
+        )));
+    }
+    if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted_model = CardModel::parse(sel);
+        let sel_low = sel.to_ascii_lowercase();
+        if let Some(pos) = endpoints.iter().position(|ep| {
+            ep.id.eq_ignore_ascii_case(sel)
+                || wanted_model.is_some_and(|m| ep.model == m)
+                || ep.friendly_name.to_ascii_lowercase().contains(&sel_low)
+        }) {
+            return Ok(endpoints.into_iter().nth(pos).unwrap());
+        }
+        return Err(BackendError::DeviceNotFound(format!(
+            "No active Sound Blaster endpoint matched selector '{sel}'."
+        )));
+    }
+    Ok(endpoints.into_iter().next().unwrap())
 }
 
 impl CoreAudioEndpoint {

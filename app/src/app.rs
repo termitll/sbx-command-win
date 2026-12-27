@@ -12,8 +12,8 @@ use iced::{
 };
 
 use sbx_win_core::{
-    Ae7Backend, Ae7State, AudioQuality, BackendKind, DacFilter, DirectModeState, EQ_BAND_LABELS,
-    EqState, HeadphoneGain, MockBackend, OutputMode,
+    Ae7Backend, Ae7State, AudioQuality, BackendKind, CardModel, DacFilter, DeviceInfo,
+    DirectModeState, EQ_BAND_LABELS, EqState, HeadphoneGain, MockBackend, OutputMode,
 };
 use sbx_win_profiles::{CreativeEqPreset, CreativeProfile, save_profile, user_profiles_dir};
 
@@ -59,6 +59,7 @@ enum Message {
     SystemThemeChanged(iced::theme::Mode),
     ToggleLangPicker,
     SelectLang(LangPreference),
+    SelectDevice(String),
     Refresh,
     Tick,
     CloseRequested(window::Id),
@@ -138,12 +139,18 @@ struct SbxWinApp {
     eq_picker_open: bool,
     eq_filter: String,
     available_qualities: Vec<AudioQuality>,
+    available_devices: Vec<DeviceInfo>,
     committed_sbx: sbx_win_core::SbxSettings,
     last_local_write: Option<Instant>,
     eq_curve_cache: canvas::Cache,
 }
 
-pub fn run_gui(force_mock: bool, start_minimized_arg: bool) -> iced::Result {
+pub fn run_gui(
+    force_mock: bool,
+    start_minimized_arg: bool,
+    device_selector: Option<String>,
+    mock_model: Option<CardModel>,
+) -> iced::Result {
     let settings = load_settings();
     // Only hide on boot when launched explicitly with `--minimized` (e.g. from HKCU autostart).
     // Manual launches from a shortcut should always open the window visibly.
@@ -160,7 +167,15 @@ pub fn run_gui(force_mock: bool, start_minimized_arg: bool) -> iced::Result {
     };
 
     iced::application(
-        move || SbxWinApp::boot(force_mock, settings.clone(), hide_on_boot),
+        move || {
+            SbxWinApp::boot(
+                force_mock,
+                settings.clone(),
+                hide_on_boot,
+                device_selector.clone(),
+                mock_model,
+            )
+        },
         SbxWinApp::update,
         SbxWinApp::view,
     )
@@ -191,27 +206,45 @@ fn meter_tick_stream() -> impl iced::futures::Stream<Item = Message> {
 }
 
 impl SbxWinApp {
-    fn boot(force_mock: bool, mut settings: AppSettings, hide_on_boot: bool) -> Self {
+    fn boot(
+        force_mock: bool,
+        mut settings: AppSettings,
+        hide_on_boot: bool,
+        device_selector: Option<String>,
+        mock_model: Option<CardModel>,
+    ) -> Self {
+        let mut last_error = None;
+        let sim_model = mock_model.unwrap_or(CardModel::Ae7);
         let mut backend: Box<dyn Ae7Backend> = if force_mock {
-            Box::new(MockBackend::new())
+            Box::new(MockBackend::with_model(sim_model))
         } else {
             #[cfg(windows)]
             {
-                match sbx_win_core::win::WinAe7Backend::open() {
+                match sbx_win_core::win::WinAe7Backend::open_with_selector(device_selector.as_deref()) {
                     Ok(b) => Box::new(b),
                     Err(e) => {
-                        eprintln!("[sbx-command-win] Live AE-7 backend unavailable ({e}); falling back to mock.");
-                        Box::new(MockBackend::new())
+                        eprintln!("[sbx-command-win] Live backend unavailable ({e}); falling back to mock.");
+                        last_error = Some(e.to_string());
+                        Box::new(MockBackend::with_model(sim_model))
                     }
                 }
             }
             #[cfg(not(windows))]
             {
-                Box::new(MockBackend::new())
+                let _ = device_selector;
+                Box::new(MockBackend::with_model(sim_model))
             }
         };
 
-        let mut last_error = None;
+        #[cfg(windows)]
+        let available_devices = if force_mock {
+            Vec::new()
+        } else {
+            sbx_win_core::win::WinAe7Backend::list_devices().unwrap_or_default()
+        };
+        #[cfg(not(windows))]
+        let available_devices: Vec<DeviceInfo> = Vec::new();
+
         let state = match backend.snapshot() {
             Ok(s) => s,
             Err(e) => {
@@ -220,14 +253,15 @@ impl SbxWinApp {
             }
         };
 
-        let profiles = load_available_profiles();
+        let product_hints = state.card_model.product_dirs();
+        let profiles = load_available_profiles(product_hints);
         let selected_profile_idx = settings
             .active_profile_id
             .as_deref()
             .and_then(|id| profiles.iter().position(|p| p.id.eq_ignore_ascii_case(id)))
             .or(if profiles.is_empty() { None } else { Some(0) });
 
-        let eq_presets = load_available_eq_presets();
+        let eq_presets = load_available_eq_presets(product_hints);
         let selected_eq_preset_idx = eq_presets
             .iter()
             .position(|p| p.id.eq_ignore_ascii_case("Flat"))
@@ -276,6 +310,7 @@ impl SbxWinApp {
             eq_picker_open: false,
             eq_filter: String::new(),
             available_qualities,
+            available_devices,
             committed_sbx,
             last_local_write: None,
             eq_curve_cache: canvas::Cache::new(),
@@ -543,6 +578,56 @@ impl SbxWinApp {
                 save_settings(&self.settings);
                 self.sync_tray();
             }
+            Message::SelectDevice(id) => {
+                if id == self.state.endpoint_id {
+                    return Task::none();
+                }
+                #[cfg(windows)]
+                {
+                    if self.backend.kind() == BackendKind::Mock {
+                        return Task::none();
+                    }
+                    match sbx_win_core::win::WinAe7Backend::open_with_selector(Some(&id)) {
+                        Ok(new_backend) => {
+                            self.backend = Box::new(new_backend);
+                            self.refresh_snapshot_inner(true);
+                            let hints = self.state.card_model.product_dirs();
+                            self.profiles = load_available_profiles(hints);
+                            self.selected_profile_idx = self
+                                .settings
+                                .active_profile_id
+                                .as_deref()
+                                .and_then(|pid| {
+                                    self.profiles.iter().position(|p| p.id.eq_ignore_ascii_case(pid))
+                                })
+                                .or(if self.profiles.is_empty() { None } else { Some(0) });
+                            self.eq_presets = load_available_eq_presets(hints);
+                            self.selected_eq_preset_idx = self
+                                .eq_presets
+                                .iter()
+                                .position(|p| p.id.eq_ignore_ascii_case("Flat"))
+                                .or(if self.eq_presets.is_empty() { None } else { Some(0) });
+                            self.profile_picker_open = false;
+                            self.eq_picker_open = false;
+                            self.profile_filter.clear();
+                            self.eq_filter.clear();
+                            self.status_notice = Some(format!(
+                                "{}: {}",
+                                self.tr("Выбрано устройство", "Active device"),
+                                self.state.card_model.display_name()
+                            ));
+                            self.sync_tray();
+                        }
+                        Err(e) => {
+                            self.last_error = Some(e.to_string());
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = id;
+                }
+            }
             Message::Refresh => self.refresh_snapshot_inner(true),
             Message::Tick => {
                 let mut tasks = Vec::new();
@@ -774,7 +859,7 @@ impl SbxWinApp {
                     match save_profile(&path, &profile) {
                         Ok(()) => {
                             self.new_profile_name.clear();
-                            self.profiles = load_available_profiles();
+                            self.profiles = load_available_profiles(self.state.card_model.product_dirs());
                             self.selected_profile_idx =
                                 self.profiles.iter().position(|p| p.id == safe_id);
                             self.settings.active_profile_id = Some(safe_id);
@@ -1078,10 +1163,15 @@ impl SbxWinApp {
 
         // Branded Sidebar Device Card (matching sbx-command)
         let (badge_txt, badge_bg, badge_fg) = match self.backend.kind() {
-            BackendKind::WindowsSoundCore => (
-                self.tr("ISoundCore", "ISoundCore"),
+            BackendKind::WindowsSoundCore if self.state.card_model.is_verified() => (
+                "ISoundCore",
                 pal.ok_bg,
                 pal.ok_fg,
+            ),
+            BackendKind::WindowsSoundCore => (
+                "ISoundCore • Exp.",
+                pal.warn_bg,
+                pal.warn_fg,
             ),
             BackendKind::WindowsCoreAudioOnly => (
                 self.tr("Только чтение", "Read-only"),
@@ -1094,17 +1184,24 @@ impl SbxWinApp {
                 pal.info_fg,
             ),
         };
-        let cap_txt = if self.state.direct_mode.is_direct() {
+        let mode_txt = if self.state.direct_mode.is_direct() {
             "Direct Stereo • 2ch"
         } else {
-            "DSP • CtxHdC64"
+            "DSP"
         };
+        let api_txt = if self.state.sound_core_attached {
+            "CtxHdC64"
+        } else {
+            "Core Audio"
+        };
+        let cap_txt = format!("{mode_txt} • {api_txt}");
+        let card_title = self.state.card_model.display_name().to_ascii_uppercase();
         let brand_card = container(
             column![
                 row![
                     icons::icon(icons::APP_ICON_SVG, 24.0, None),
-                    text("SOUND BLASTER AE-7")
-                        .size(13)
+                    text(card_title)
+                        .size(12)
                         .color(pal.text_primary),
                 ]
                 .spacing(8)
@@ -1192,6 +1289,7 @@ impl SbxWinApp {
             .height(Length::Fill);
 
         // Persistent Bottom Control Footer (matching sbx-command)
+        let caps = self.state.caps;
         let pct = (self.state.volume_scalar * 100.0).round() as u32;
         let footer = container(
             row![
@@ -1199,21 +1297,25 @@ impl SbxWinApp {
                     pal,
                     t.footer_speakers,
                     self.state.output_mode == OutputMode::Speakers,
-                    true,
+                    caps.has_output_select,
                     Message::SetOutput(OutputMode::Speakers),
                 ),
                 chip_button(
                     pal,
                     t.footer_headphones,
                     self.state.output_mode == OutputMode::Headphones,
-                    true,
+                    caps.has_output_select,
                     Message::SetOutput(OutputMode::Headphones),
                 ),
-                text(t.footer_direct_mode).size(12.5).color(pal.text_primary),
+                text(t.footer_direct_mode).size(12.5).color(if caps.has_direct_mode {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                }),
                 styled_toggler(
                     pal,
                     self.state.direct_mode.is_direct(),
-                    true,
+                    caps.has_direct_mode,
                     20.0,
                     |on| {
                         Message::SetDirectMode(if on {
@@ -1301,9 +1403,51 @@ impl SbxWinApp {
     }
 
     fn view_playback(&self, pal: Palette) -> Element<'_, Message> {
+        let caps = self.state.caps;
         let mut col = self.view_alerts(pal).spacing(10);
         for w in &self.state.warnings {
             col = col.push(warn_banner(pal, w.as_str()));
+        }
+
+        if self.available_devices.len() > 1 {
+            let mut dev_row = row![].spacing(8).align_y(Alignment::Center);
+            for dev in &self.available_devices {
+                let dup_model = self
+                    .available_devices
+                    .iter()
+                    .filter(|other| other.model == dev.model)
+                    .count()
+                    > 1;
+                let base_label = if dup_model {
+                    dev.friendly_name.as_str()
+                } else {
+                    dev.model.display_name()
+                };
+                let label = if dev.model.is_verified() {
+                    base_label.to_string()
+                } else {
+                    format!("{base_label} (Exp.)")
+                };
+                dev_row = dev_row.push(chip_button(
+                    pal,
+                    label,
+                    dev.id == self.state.endpoint_id,
+                    true,
+                    Message::SelectDevice(dev.id.clone()),
+                ));
+            }
+            col = col.push(card(
+                pal,
+                column![
+                    text(self.tr("Устройства Sound Blaster", "Sound Blaster Devices"))
+                        .size(14)
+                        .color(pal.text_primary),
+                    scrollable(dev_row).direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new(),
+                    )),
+                ]
+                .spacing(8),
+            ));
         }
 
         let cur_q = self.state.device_format;
@@ -1444,10 +1588,11 @@ impl SbxWinApp {
             } else {
                 g.label_en()
             };
-            gain_row = gain_row.push(pill_button(
+            gain_row = gain_row.push(chip_button(
                 pal,
                 label,
                 self.state.headphone_gain == g,
+                caps.has_hp_gain,
                 Message::SetGain(g),
             ));
         }
@@ -1466,10 +1611,11 @@ impl SbxWinApp {
             } else {
                 f.label_en()
             };
-            filter_row = filter_row.push(pill_button(
+            filter_row = filter_row.push(chip_button(
                 pal,
                 label,
                 self.state.dac_filter == f,
+                caps.has_dac_filter,
                 Message::SetFilter(f),
             ));
         }
@@ -1485,16 +1631,18 @@ impl SbxWinApp {
                         .size(13)
                         .color(pal.text_muted)
                         .width(180),
-                    pill_button(
+                    chip_button(
                         pal,
                         i18n::text(self.lang).footer_speakers,
                         self.state.output_mode == OutputMode::Speakers,
+                        caps.has_output_select,
                         Message::SetOutput(OutputMode::Speakers),
                     ),
-                    pill_button(
+                    chip_button(
                         pal,
                         i18n::text(self.lang).footer_headphones,
                         self.state.output_mode == OutputMode::Headphones,
+                        caps.has_output_select,
                         Message::SetOutput(OutputMode::Headphones),
                     ),
                 ]
@@ -1521,25 +1669,34 @@ impl SbxWinApp {
                         .size(13)
                         .color(pal.text_muted)
                         .width(180),
-                    pill_button(
+                    chip_button(
                         pal,
                         self.tr("DSP (эффекты, 96 kHz 6ch)", "DSP Mode (96 kHz 6ch)"),
                         !self.state.direct_mode.is_direct(),
+                        caps.has_direct_mode,
                         Message::SetDirectMode(DirectModeState::DspMode),
                     ),
-                    pill_button(
+                    chip_button(
                         pal,
                         self.tr(
                             "Direct Stereo (до 384 kHz 2ch)",
                             "Direct Stereo (up to 384 kHz 2ch)",
                         ),
                         self.state.direct_mode.is_direct(),
+                        caps.has_direct_mode,
                         Message::SetDirectMode(DirectModeState::DirectMode),
                     ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                if self.state.direct_mode.effects_locked() {
+                if !caps.has_direct_mode {
+                    text(self.tr(
+                        "Переключение Direct Mode (0x90000000) не объявлено драйвером для этой карты.",
+                        "Direct Mode switching (0x90000000) is not exposed by the driver for this card.",
+                    ))
+                    .size(12)
+                    .color(pal.text_muted)
+                } else if self.state.direct_mode.effects_locked() {
                     text(self.tr(
                         "Включён Direct Mode (общий для Speakers и Headphones): SBX, эквалайзер и Scout Mode отключены драйвером.",
                         "Direct Mode is ON (global for Speakers & Headphones): SBX, EQ, and Scout Mode are bypassed by the driver.",
@@ -1591,6 +1748,7 @@ impl SbxWinApp {
     }
 
     fn view_sbx(&self, pal: Palette) -> Element<'_, Message> {
+        let caps = self.state.caps;
         let locked = self.state.direct_mode.effects_locked();
         let mut col = self.view_alerts(pal).spacing(10);
 
@@ -1600,6 +1758,15 @@ impl SbxWinApp {
                 self.tr(
                     "Direct Mode включён — SBX и Scout Mode заблокированы. Переключитесь в DSP Mode на нижней панели.",
                     "Direct Mode is ON — SBX and Scout Mode are locked. Switch to DSP Mode using the bottom bar.",
+                ),
+            ));
+        }
+        if !caps.has_any_sbx() && !caps.has_scout {
+            col = col.push(warn_banner(
+                pal,
+                self.tr(
+                    "Драйвер не сообщил о поддержке SBX/Scout через ISoundCore для этого устройства.",
+                    "ISoundCore did not report SBX or Scout Mode support for this device.",
                 ),
             ));
         }
@@ -1644,7 +1811,7 @@ impl SbxWinApp {
                     pal,
                     t.apply,
                     true,
-                    !locked && self.selected_profile_idx.is_some(),
+                    !locked && caps.has_any_sbx() && self.selected_profile_idx.is_some(),
                     Message::ApplySelectedProfile,
                 ),
                 Space::new().width(12),
@@ -1686,13 +1853,13 @@ impl SbxWinApp {
                     styled_toggler(
                         pal,
                         self.state.sbx.master_enabled,
-                        !locked,
+                        !locked && caps.has_sbx_master,
                         20.0,
                         Message::SbxMasterToggled,
                     ),
                     text(self.tr("SBX Master (THX)", "SBX Master (THX)"))
                         .size(14)
-                        .color(pal.text_primary),
+                        .color(if caps.has_sbx_master { pal.text_primary } else { pal.text_muted }),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -1701,11 +1868,13 @@ impl SbxWinApp {
                     styled_toggler(
                         pal,
                         self.state.sbx.scout_enabled,
-                        !locked,
+                        !locked && caps.has_scout,
                         20.0,
                         Message::ScoutToggled,
                     ),
-                    text("Scout Mode").size(14).color(pal.text_primary),
+                    text("Scout Mode")
+                        .size(14)
+                        .color(if caps.has_scout { pal.text_primary } else { pal.text_muted }),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -1715,7 +1884,8 @@ impl SbxWinApp {
 
         // Acoustic Engine parameters
         let s = &self.state.sbx;
-        let xover_ctrl: Element<'_, Message> = if locked {
+        let bass_locked = locked || !caps.has_bass;
+        let xover_ctrl: Element<'_, Message> = if bass_locked {
             progress_bar(10.0..=1000.0, s.bass_xover_hz)
                 .length(180)
                 .girth(8)
@@ -1768,7 +1938,7 @@ impl SbxWinApp {
                         on_toggle: Message::SurroundToggled,
                         on_slide: Message::SurroundLevel,
                     },
-                    locked,
+                    locked || !caps.has_surround,
                 ),
                 self.effect_row(
                     pal,
@@ -1779,7 +1949,7 @@ impl SbxWinApp {
                         on_toggle: Message::CrystalizerToggled,
                         on_slide: Message::CrystalizerLevel,
                     },
-                    locked,
+                    locked || !caps.has_crystalizer,
                 ),
                 self.effect_row(
                     pal,
@@ -1790,7 +1960,7 @@ impl SbxWinApp {
                         on_toggle: Message::BassToggled,
                         on_slide: Message::BassLevel,
                     },
-                    locked,
+                    bass_locked,
                 ),
                 row![
                     Space::new().width(188),
@@ -1814,9 +1984,9 @@ impl SbxWinApp {
                         on_toggle: Message::SvmToggled,
                         on_slide: Message::SvmLevel,
                     },
-                    locked,
+                    locked || !caps.has_svm,
                 ),
-                if !locked {
+                if !locked && caps.has_svm {
                     container(svm_modes).padding([0, 0]).into()
                 } else {
                     Element::from(Space::new().height(0))
@@ -1830,7 +2000,7 @@ impl SbxWinApp {
                         on_toggle: Message::DialogPlusToggled,
                         on_slide: Message::DialogPlusLevel,
                     },
-                    locked,
+                    locked || !caps.has_dialog_plus,
                 ),
             ]
             .spacing(10),
@@ -1840,15 +2010,23 @@ impl SbxWinApp {
     }
 
     fn view_equalizer(&self, pal: Palette) -> Element<'_, Message> {
-        let locked = self.state.direct_mode.effects_locked();
+        let locked = self.state.direct_mode.effects_locked() || !self.state.caps.has_eq;
         let mut col = self.view_alerts(pal).spacing(10);
 
-        if locked {
+        if self.state.direct_mode.effects_locked() {
             col = col.push(warn_banner(
                 pal,
                 self.tr(
                     "Direct Mode включён — 10-полосный эквалайзер заблокирован. Переключитесь в DSP Mode.",
                     "Direct Mode is ON — the 10-band EQ is locked. Switch to DSP Mode.",
+                ),
+            ));
+        } else if !self.state.caps.has_eq {
+            col = col.push(warn_banner(
+                pal,
+                self.tr(
+                    "Драйвер не сообщил о поддержке 10-полосного эквалайзера через ISoundCore для этого устройства.",
+                    "ISoundCore did not report 10-band EQ support for this device.",
                 ),
             ));
         }

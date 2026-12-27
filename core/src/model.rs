@@ -313,11 +313,215 @@ impl fmt::Display for AudioQuality {
     }
 }
 
-/// Complete observed state of the active Sound Blaster AE-7 endpoint.
+/// Supported Creative Sound Blaster AE-series models sharing `oem92.inf` (`CtxHdC64.dll`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CardModel {
+    #[default]
+    Ae7,
+    Ae5Plus,
+    Ae5,
+    Ae3,
+    Ae9,
+    Ae9Pe,
+    GenericSoundBlaster,
+}
+
+impl CardModel {
+    pub const ALL: [Self; 6] = [
+        Self::Ae7,
+        Self::Ae5Plus,
+        Self::Ae5,
+        Self::Ae3,
+        Self::Ae9,
+        Self::Ae9Pe,
+    ];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Ae7 => "Sound Blaster AE-7",
+            Self::Ae5Plus => "Sound BlasterX AE-5 Plus",
+            Self::Ae5 => "Sound BlasterX AE-5",
+            Self::Ae3 => "Sound BlasterX AE-3",
+            Self::Ae9 => "Sound Blaster AE-9",
+            Self::Ae9Pe => "Sound Blaster AE-9PE",
+            Self::GenericSoundBlaster => "Sound Blaster (Generic)",
+        }
+    }
+
+    pub const fn cli_code(self) -> &'static str {
+        match self {
+            Self::Ae7 => "ae7",
+            Self::Ae5Plus => "ae5plus",
+            Self::Ae5 => "ae5",
+            Self::Ae3 => "ae3",
+            Self::Ae9 => "ae9",
+            Self::Ae9Pe => "ae9pe",
+            Self::GenericSoundBlaster => "generic",
+        }
+    }
+
+    /// Only AE-7 has been verified live on hardware; other `oem92.inf` models are experimental.
+    pub const fn is_verified(self) -> bool {
+        matches!(self, Self::Ae7)
+    }
+
+    /// Ordered Creative `SBCommand\Product\<dir>` lookup candidates (read-only).
+    pub const fn product_dirs(self) -> &'static [&'static str] {
+        match self {
+            Self::Ae7 => &["AE7"],
+            Self::Ae5Plus => &["AE5Plus", "AE5", "AE7"],
+            Self::Ae5 => &["AE5", "AE5Plus", "AE7"],
+            Self::Ae3 => &["AE3", "AE5", "AE7"],
+            Self::Ae9 => &["AE9", "AE7"],
+            Self::Ae9Pe => &["AE9PE", "AE9", "AE7"],
+            Self::GenericSoundBlaster => &["AE7"],
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ae7" | "ae-7" => Some(Self::Ae7),
+            "ae5plus" | "ae5-plus" | "ae-5-plus" | "ae-5 plus" => Some(Self::Ae5Plus),
+            "ae5" | "ae-5" => Some(Self::Ae5),
+            "ae3" | "ae-3" => Some(Self::Ae3),
+            "ae9pe" | "ae9-pe" | "ae-9pe" | "ae-9-pe" => Some(Self::Ae9Pe),
+            "ae9" | "ae-9" => Some(Self::Ae9),
+            "generic" => Some(Self::GenericSoundBlaster),
+            _ => None,
+        }
+    }
+
+    /// Classify an endpoint from Core Audio friendly/adapter strings.
+    /// Excludes `MSHDAudio` daughter codecs (`AE-9s`, `AE-9PEs`) declared in `oem92.inf`.
+    pub fn detect_from_names(friendly: &str, adapter: &str) -> Option<Self> {
+        let f = friendly.to_ascii_lowercase();
+        let a = adapter.to_ascii_lowercase();
+        let combined = format!("{f} {a}");
+        if combined.contains("ae-9s") || combined.contains("ae-9pes") {
+            return None;
+        }
+        if combined.contains("ae-5 plus") || combined.contains("ae5plus") || combined.contains("ae-5plus") {
+            return Some(Self::Ae5Plus);
+        }
+        if combined.contains("ae-5") {
+            return Some(Self::Ae5);
+        }
+        if combined.contains("ae-3") {
+            return Some(Self::Ae3);
+        }
+        if combined.contains("ae-9pe") {
+            return Some(Self::Ae9Pe);
+        }
+        if combined.contains("ae-9") {
+            return Some(Self::Ae9);
+        }
+        if combined.contains("ae-7") {
+            return Some(Self::Ae7);
+        }
+        if combined.contains("sound blaster") {
+            return Some(Self::GenericSoundBlaster);
+        }
+        None
+    }
+
+    pub const fn is_ae_series(self) -> bool {
+        !matches!(self, Self::GenericSoundBlaster)
+    }
+}
+
+impl fmt::Display for CardModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
+
+/// Runtime capabilities probed dynamically from `ISoundCore` (`EnumFeatures` / `EnumParams`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCapabilities {
+    pub has_direct_mode: bool,
+    pub has_output_select: bool,
+    pub has_hp_gain: bool,
+    pub has_dac_filter: bool,
+    pub has_sbx_master: bool,
+    pub has_scout: bool,
+    pub has_surround: bool,
+    pub has_crystalizer: bool,
+    pub has_bass: bool,
+    pub has_svm: bool,
+    pub has_dialog_plus: bool,
+    pub has_eq: bool,
+}
+
+impl DeviceCapabilities {
+    pub const fn all() -> Self {
+        Self {
+            has_direct_mode: true,
+            has_output_select: true,
+            has_hp_gain: true,
+            has_dac_filter: true,
+            has_sbx_master: true,
+            has_scout: true,
+            has_surround: true,
+            has_crystalizer: true,
+            has_bass: true,
+            has_svm: true,
+            has_dialog_plus: true,
+            has_eq: true,
+        }
+    }
+
+    pub const fn none() -> Self {
+        Self {
+            has_direct_mode: false,
+            has_output_select: false,
+            has_hp_gain: false,
+            has_dac_filter: false,
+            has_sbx_master: false,
+            has_scout: false,
+            has_surround: false,
+            has_crystalizer: false,
+            has_bass: false,
+            has_svm: false,
+            has_dialog_plus: false,
+            has_eq: false,
+        }
+    }
+
+    pub const fn has_any_sbx(self) -> bool {
+        self.has_sbx_master
+            || self.has_surround
+            || self.has_crystalizer
+            || self.has_bass
+            || self.has_svm
+            || self.has_dialog_plus
+    }
+}
+
+impl Default for DeviceCapabilities {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+/// Summary of a discovered active Sound Blaster render endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub friendly_name: String,
+    pub adapter_name: String,
+    pub model: CardModel,
+    pub is_default_render: bool,
+}
+
+/// Complete observed state of the active Sound Blaster endpoint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ae7State {
     pub endpoint_id: String,
     pub endpoint_name: String,
+    #[serde(default)]
+    pub card_model: CardModel,
+    #[serde(default)]
+    pub caps: DeviceCapabilities,
     pub driver_version: Option<String>,
     pub sound_core_attached: bool,
     pub is_default_render: bool,
@@ -343,6 +547,8 @@ impl Default for Ae7State {
         Self {
             endpoint_id: "<none>".to_string(),
             endpoint_name: "Speakers (Sound Blaster AE-7)".to_string(),
+            card_model: CardModel::Ae7,
+            caps: DeviceCapabilities::all(),
             driver_version: Some("6.0.105.65".to_string()),
             sound_core_attached: false,
             is_default_render: true,

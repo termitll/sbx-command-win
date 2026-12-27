@@ -2,6 +2,9 @@
 //!
 //! Supports:
 //! - `--mock`              : run the GUI with the deterministic mock backend (no hardware needed)
+//! - `--mock-model <code>` : simulate a specific AE-series model (`ae7`, `ae5plus`, `ae5`, `ae3`, `ae9`, `ae9pe`)
+//! - `--list-devices`      : list active supported Sound Blaster render endpoints and exit
+//! - `--device <id|model>` : select a target endpoint by ID, model code, or name substring
 //! - `--minimized`         : start hidden in the Windows system tray (used by autostart)
 //! - `--probe`             : run a read-only Core Audio + `CtxHdC64.dll` (`ISoundCore`) probe to stdout
 //! - `--probe-file <path>` : write the read-only probe report directly to a UTF-8 file
@@ -20,25 +23,30 @@ mod style;
 mod tray_hotkeys;
 mod ui_eq_curve;
 
-use sbx_win_core::{Ae7Backend, MockBackend};
+use sbx_win_core::{Ae7Backend, CardModel, MockBackend};
 
-fn make_backend(force_mock: bool) -> Box<dyn Ae7Backend> {
+fn make_backend(
+    force_mock: bool,
+    device_selector: Option<&str>,
+    mock_model: Option<CardModel>,
+) -> Box<dyn Ae7Backend> {
     if force_mock {
-        return Box::new(MockBackend::new());
+        return Box::new(MockBackend::with_model(mock_model.unwrap_or(CardModel::Ae7)));
     }
     #[cfg(windows)]
     {
-        match sbx_win_core::win::WinAe7Backend::open() {
+        match sbx_win_core::win::WinAe7Backend::open_with_selector(device_selector) {
             Ok(b) => Box::new(b),
             Err(e) => {
-                eprintln!("[sbx-command-win] Live AE-7 backend unavailable ({e}); falling back to mock.");
-                Box::new(MockBackend::new())
+                eprintln!("[sbx-command-win] Live backend unavailable ({e}); falling back to mock.");
+                Box::new(MockBackend::with_model(mock_model.unwrap_or(CardModel::Ae7)))
             }
         }
     }
     #[cfg(not(windows))]
     {
-        Box::new(MockBackend::new())
+        let _ = device_selector;
+        Box::new(MockBackend::with_model(mock_model.unwrap_or(CardModel::Ae7)))
     }
 }
 
@@ -122,6 +130,9 @@ fn main() {
     }
 
     let mut force_mock = false;
+    let mut mock_model: Option<CardModel> = None;
+    let mut device_selector: Option<String> = None;
+    let mut list_devices = false;
     let mut probe_flag = false;
     let mut probe_file: Option<String> = None;
     let mut start_minimized_arg = false;
@@ -131,6 +142,38 @@ fn main() {
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--mock" => force_mock = true,
+            "--mock-model" => {
+                let Some(raw) = iter.next() else {
+                    eprintln!("Missing model code after --mock-model");
+                    std::process::exit(1);
+                };
+                if raw.starts_with("--") {
+                    eprintln!("Invalid model code after --mock-model: {raw}");
+                    std::process::exit(1);
+                }
+                let Some(parsed) = CardModel::parse(&raw) else {
+                    let valid: Vec<&str> = CardModel::ALL.iter().map(|m| m.cli_code()).collect();
+                    eprintln!(
+                        "Unknown --mock-model '{raw}'. Valid values: {}, generic",
+                        valid.join(", ")
+                    );
+                    std::process::exit(1);
+                };
+                force_mock = true;
+                mock_model = Some(parsed);
+            }
+            "--device" => {
+                let Some(sel) = iter.next() else {
+                    eprintln!("Missing device selector after --device");
+                    std::process::exit(1);
+                };
+                if sel.starts_with("--") {
+                    eprintln!("Invalid device selector after --device: {sel}");
+                    std::process::exit(1);
+                }
+                device_selector = Some(sel);
+            }
+            "--list-devices" => list_devices = true,
             "--probe-mock" => {
                 force_mock = true;
                 probe_flag = true;
@@ -159,8 +202,11 @@ fn main() {
 
     if show_help {
         println!("sbx-command-win {}", env!("CARGO_PKG_VERSION"));
-        println!("Usage: sbx-command-win [--mock] [--minimized] [--probe] [--probe-file <path>] [--probe-mock]");
-        println!("  --mock               Launch GUI using the simulated AE-7 backend");
+        println!("Usage: sbx-command-win [--mock] [--mock-model <code>] [--list-devices] [--device <id|model>] [--minimized] [--probe] [--probe-file <path>] [--probe-mock]");
+        println!("  --mock               Launch GUI using the simulated backend");
+        println!("  --mock-model <code>  Simulate model: ae7, ae5plus, ae5, ae3, ae9, ae9pe, generic");
+        println!("  --list-devices       List active supported Sound Blaster render endpoints and exit");
+        println!("  --device <id|model>  Select endpoint by ID, model code, or name substring");
         println!("  --minimized          Start hidden in the system tray (Windows)");
         println!("  --probe              Run read-only Core Audio + CtxHdC64.dll ISoundCore probe to stdout");
         println!("  --probe-file <path>  Write read-only probe report to a UTF-8 file");
@@ -168,8 +214,61 @@ fn main() {
         return;
     }
 
+    if list_devices {
+        #[cfg(windows)]
+        {
+            match sbx_win_core::win::WinAe7Backend::list_devices() {
+                Ok(devs) if devs.is_empty() => {
+                    println!("No active supported Sound Blaster render endpoints found.");
+                    std::process::exit(2);
+                }
+                Ok(devs) => {
+                    for dev in devs {
+                        let status = if dev.model.is_verified() {
+                            "verified"
+                        } else {
+                            "experimental"
+                        };
+                        let default_tag = if dev.is_default_render {
+                            "default"
+                        } else {
+                            "secondary"
+                        };
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}",
+                            dev.model.cli_code(),
+                            status,
+                            default_tag,
+                            dev.friendly_name,
+                            dev.id
+                        );
+                    }
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("Device enumeration failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            println!("Live Core Audio enumeration is only available on Windows.");
+            println!("Supported AE-series model codes:");
+            for model in CardModel::ALL {
+                let status = if model.is_verified() {
+                    "verified"
+                } else {
+                    "experimental"
+                };
+                println!("{}\t{}\t{}", model.cli_code(), status, model.display_name());
+            }
+            return;
+        }
+    }
+
     if probe_only {
-        let mut backend = make_backend(force_mock);
+        let mut backend = make_backend(force_mock, device_selector.as_deref(), mock_model);
         match backend.probe_report() {
             Ok(report) => {
                 if let Some(path) = probe_file {
@@ -215,7 +314,7 @@ fn main() {
         }
     };
 
-    if let Err(e) = app::run_gui(force_mock, start_minimized_arg) {
+    if let Err(e) = app::run_gui(force_mock, start_minimized_arg, device_selector, mock_model) {
         eprintln!("GUI error: {e}");
         std::process::exit(1);
     }
