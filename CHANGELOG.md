@@ -3,6 +3,19 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- **Level 1 AE-series device support (`oem92.inf` `6.0.105.65`):** `CardModel` detection for **Sound Blaster AE-7** (hardware-verified) plus **AE-5 Plus**, **AE-5**, **AE-3**, **AE-9**, **AE-9PE**, and a generic `Sound Blaster` fallback (marked **experimental**), explicitly excluding `MSHDAudio` daughter codecs (`AE-9s`, `AE-9PEs`).
+- **Dynamic `ISoundCore` capability probing (`DeviceCapabilities`):** probes `EnumFeatures`, `EnumParams`, and `EnumSpeakerConfig` (`0x90000000` for Direct Mode) at attach time; gates reads/writes and UI controls (footer, Playback, SBX, EQ) to match exposed hardware features; reports `Model:` and `Capabilities:` in `--probe` / `--probe-file`.
+- **Multi-device enumeration & switching:** `enumerate_ae_endpoints()` / `list_ae_devices()` / `find_ae_endpoint(selector)` plus an inline card switcher in `Playback` when multiple supported endpoints are active.
+- **New CLI flags:** `--list-devices`, `--device <id|model>`, and `--mock-model <code>` (`ae7`, `ae5plus`, `ae5`, `ae3`, `ae9`, `ae9pe`, `generic`).
+- **Product-aware Creative preset discovery:** parameterized `creative_product_profile_dirs` / `creative_product_eq_dirs` using `CardModel::product_dirs()` with `AE7` fallback.
+- **Dynamic sidebar device card:** shows active `model_name`, `ISoundCore` / `ISoundCore • Exp.` / `Read-only` / `Simulator` badge, and live `mode • CtxHdC64|Core Audio` line.
+
+### Changed
+- Updated `about_desc` across all 13 languages (and EN/RU `logs_desc`) from AE-7-only wording to the Sound Blaster AE-series.
+
 ## [0.1.2] - 2026-12-27
 
 ### Added

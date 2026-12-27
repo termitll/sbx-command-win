@@ -1,7 +1,8 @@
 # sbx-command-win
 
-Lightweight pure-Rust control app for the **official signed Creative Sound Blaster AE-7 driver** (`CtxHda.sys` + `CtxHdC64.dll`) on **Windows 11 (`x86_64-pc-windows-msvc`)**.
+Lightweight pure-Rust control app for the **official signed Creative Sound Blaster AE-series driver** (`oem92.inf` `6.0.105.65`, `CtxHda.sys` + `CtxHdC64.dll`) on **Windows 11 (`x86_64-pc-windows-msvc`)**.
 
+- **Supported devices (Level 1):** **AE-7** (hardware-verified); **AE-5 Plus**, **AE-5**, **AE-3**, **AE-9**, **AE-9PE**, and generic `Sound Blaster` fallback (experimental; `AE-9s`/`AE-9PEs` `MSHDAudio` codecs excluded). Dynamic `ISoundCore` capability probing gates UI controls automatically.
 - No custom kernel driver required.
 - No .NET Runtime, no WebView2 / Electron, no OpenGL (`iced 0.14` + `tiny-skia`).
 - Loads `C:\WINDOWS\System32\CtxHdC64.dll` directly in-process via `DllGetClassObject` (`CLSID_CtHdaMgr` / `ISoundCore`) because `oem92.inf` registers `CtHdaMgr` only in 32-bit `WOW6432Node`.
@@ -17,6 +18,8 @@ Run unit tests / Linux mock check:
 ```bash
 cargo test --workspace
 cargo run -p sbx-command-win -- --mock
+cargo run -p sbx-command-win -- --mock-model ae5plus
+cargo run -p sbx-command-win -- --list-devices
 cargo run -p sbx-command-win -- --probe-mock
 ```
 
@@ -32,6 +35,7 @@ Run the probe report from the GUI release executable:
 ```powershell
 Start-Process -Wait .\target\x86_64-pc-windows-msvc\release\sbx-command-win.exe -ArgumentList '--probe-file','.\ae7-sc-probe.txt'
 ```
+Additional CLI flags: `--list-devices`, `--device <id|model>`, `--mock-model <code>` (`ae7`, `ae5plus`, `ae5`, `ae3`, `ae9`, `ae9pe`, `generic`).
 
 ## Features
 - **SBX & Scout Mode:** `THXEfx Master OnOff`, `Scout Mode`, `Surround`, `Crystalizer`, `X-Bass` (+ `XOver`), `Smart Volume` (`Normal`/`Loud`/`Night`), `Dialog+`.
