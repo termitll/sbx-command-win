@@ -1,55 +1,129 @@
-# sbx-command-win
+<div align="center">
 
-Lightweight pure-Rust control app for the **official signed Creative Sound Blaster AE-series driver** (`oem92.inf` `6.0.105.65`, `CtxHda.sys` + `CtxHdC64.dll`) on **Windows 11 (`x86_64-pc-windows-msvc`)**.
+# Unofficial Windows 11 Control Center for Creative Sound Blaster
 
-- **Supported devices (Level 1):** **AE-7** (hardware-verified); **AE-5 Plus**, **AE-5**, **AE-3**, **AE-9**, **AE-9PE**, and generic `Sound Blaster` fallback (experimental; `AE-9s`/`AE-9PEs` `MSHDAudio` codecs excluded). Dynamic `ISoundCore` capability probing gates UI controls automatically.
-- No custom kernel driver required.
-- No .NET Runtime, no WebView2 / Electron, no OpenGL (`iced 0.14` + `tiny-skia`).
-- Loads `C:\WINDOWS\System32\CtxHdC64.dll` directly in-process via `DllGetClassObject` (`CLSID_CtHdaMgr` / `ISoundCore`) because `oem92.inf` registers `CtHdaMgr` only in 32-bit `WOW6432Node`.
-- No proprietary Creative binaries or raw registry dumps are stored in this repository.
+**Lightweight pure-Rust `sbx-command-win` (`iced 0.14` + `tiny-skia`, static MSVC CRT, zero .NET / WebView2 / OpenGL dependencies) for Creative Sound Blaster AE-7, AE-5 / AE-5 Plus, AE-3, AE-9, and AE-9PE (`x86_64-pc-windows-msvc`)**
 
-## Workspace Layout
-- `core/` (`sbx-win-core`) — state model, verified GUIDs/`FxProperties` keys, `Ae7Backend` trait, `MockBackend`, and Windows `Core Audio` + `CtxHdC64.dll` (`ISoundCore`) backend.
-- `profiles/` (`sbx-win-profiles`) — serde schema & loader/saver compatible with AE-7 `Profiles\*.json` and `Presets\EQ\*.json` (reads Creative's installed presets read-only from `%ProgramData%` / `%LocalAppData%`).
-- `app/` (`sbx-command-win`) — MVP GUI (`iced 0.14` + `tiny-skia`) and `--probe` CLI.
+[![Rust](https://img.shields.io/badge/Rust-2024%20Edition%20(100%25%20Pure%20Rust)-orange?logo=rust)](https://www.rust-lang.org/)
+[![UI](https://img.shields.io/badge/UI-iced%200.14%20%2B%20tiny--skia-e63242)](https://iced.rs/)
+[![Audio](https://img.shields.io/badge/Windows%2011-Core%20Audio%20%2B%20CtxHdC64-red)](#architecture)
+[![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue.svg)](#license)
 
-## Commands
-Run unit tests / Linux mock check:
+<br/>
+
+<img src="docs/screenshot.png" alt="sbx-command-win pure-Rust iced UI showing Sound Blaster AE-7 SBX Acoustic Engine" width="860" />
+<br/>
+<sub><b>Native Pure-Rust Windows 11 UI (<code>sbx-command-win</code> on <code>iced 0.14</code> + <code>tiny-skia</code>, connected to live AE-7 via <code>ISoundCore</code>)</b></sub>
+
+</div>
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["iced 0.14 UI (tiny-skia CPU, tray & hotkeys)"] --> Core["sbx-win-core (Ae7Backend trait, DeviceCapabilities)"]
+    Profiles["sbx-win-profiles (AE JSON presets & atomic writes)"] --> UI
+    Core -->|"WASAPI / IPropertyStore / IPolicyConfig"| CoreAudio["Windows Core Audio (Volume, Mute, Peak, Format)"]
+    Core -->|"In-process DllGetClassObject (Authenticode-checked)"| SoundCore["CtxHdC64.dll ISoundCore + IEventNotify"]
+    SoundCore --> Driver["Signed Creative Driver (oem92.inf / CtxHda.sys)"]
+    Core -->|"Offline Simulation (--mock / --mock-model)"| Mock["MockBackend"]
+```
+
+---
+
+## Overview
+**`sbx-command-win`** is a lightweight companion / replacement for Creative Sound Blaster Command on **Windows 11 (`x86_64-pc-windows-msvc`)** that operates directly on top of the **official signed Creative driver stack** (`CtxHda.sys` + `CtxHdC64.dll`):
+- **No custom kernel driver required.**
+- **No .NET Runtime, no WebView2 / Electron, no OpenGL, and no VC++ Redistributable** (static MSVC CRT via `+crt-static`).
+- **In-process 64-bit `ISoundCore` COM binding:** loads `C:\WINDOWS\System32\CtxHdC64.dll` directly via `LoadLibraryExW` + `WinVerifyTrust` + `DllGetClassObject` (`CLSID_CtHdaMgr`), bypassing the 32-bit-only `WOW6432Node` registration in `oem92.inf`.
+- **Clean repository hygiene:** no proprietary Creative binaries or raw registry dumps are stored or bundled.
+
+## Supported Cards (Creative `oem92.inf` `6.0.105.65` AE-Series)
+| Card Model | PCI / HDA Subsystem | Status | Notes & Adaptive Controls |
+| :--- | :--- | :--- | :--- |
+| **Sound Blaster AE-7** | `0x0081` | **Verified** | Verified live on Windows 11 26H2: `Direct Mode`, `Output`, `Xamp` gain, `ESS SABRE` DAC filter, `Audio Quality` (`384 kHz`), `SBX`, `Scout Mode`, `10-band EQ`, `IEventNotify` |
+| **Sound BlasterX AE-5 Plus** | `0x0191` | Experimental | Shares `oem92.inf` (`SoundCore3D.NTAMD64`); controls gated dynamically via `ISoundCore` capability probing |
+| **Sound BlasterX AE-5** | `0x0051` | Experimental | Shares `oem92.inf`; controls gated dynamically via `ISoundCore` capability probing |
+| **Sound BlasterX AE-3** | `0x0061` | Experimental | Shares `oem92.inf`; controls gated dynamically via `ISoundCore` capability probing |
+| **Sound Blaster AE-9** | `0x0071` | Experimental | Shares `oem92.inf`; `MSHDAudio` daughter codec `AE-9s` (`0x0072`) is excluded |
+| **Sound Blaster AE-9PE** | `0x0073` | Experimental | Shares `oem92.inf`; `MSHDAudio` daughter codec `AE-9PEs` (`0x0074`) is excluded |
+| **Sound Blaster (Generic)** | Name fallback | Experimental | Ranked after explicit AE-series models; read-only Core Audio fallback if `ISoundCore` is unavailable |
+
+> Offline UI/profile simulation works for any supported model via `--mock-model ae7|ae5plus|ae5|ae3|ae9|ae9pe|generic`. If you own an experimental AE-series card, please share the output of `--list-devices` and `--probe-file probe.txt` so it can be verified and promoted.
+
+## Key Features
+- **Native Pure-Rust UI (`iced 0.14` + `tiny-skia`)**:
+  - **Theme Switcher:** `System` (follows Windows `AppsUseLightTheme` with live change detection), `Dark`, and `Light` modes — including a theme-aware 10-band EQ curve drawn in pure Rust.
+  - **System Language Auto-Detection & All 13 Sound Blaster Command Languages:** inline clipped selector starting with **System** followed by **English**, **Deutsch**, **Español**, **Français**, **Italiano**, **简体中文**, **繁體中文**, **日本語**, **한국어**, **Polski**, **Русский**, **Nederlands**, and **Português**.
+  - **Dynamic Capability Gating & Multi-Device Switching:** probes `EnumFeatures`, `EnumParams`, and `EnumSpeakerConfig` (`0x90000000`) at attach time; disables unsupported controls gracefully and displays an inline device switcher in `Playback` when multiple supported endpoints are active.
+  - **Inline Searchable Drawers:** avoids `pick_list` overlay scrolling artifacts under `tiny-skia`.
+- **SBX Acoustic Engine & Scout Mode:** `THXEfx Master OnOff` (single-param delta-safe toggle with `250 ms` `IEventNotify` debounce), `Scout Mode`, `Surround`, `Crystalizer`, `X-Bass` (+ `XOver`), `Smart Volume` (`Normal` / `Loud` / `Night`), `Dialog+`.
+- **10-Band Graphic Equalizer:** live smooth `tiny-skia` response curve, preamp (`±12 dB`), 10 vertical sliders (`±24 dB`), and read-only loading of Creative EQ presets (`%ProgramData%` / `%LocalAppData%`).
+- **Playback, Output & Audio Quality:** active render endpoint status, live peak meter, `Direct Mode` ↔ `DSP Mode`, `Speakers` ↔ `Headphones`, `Headphone Gain (Xamp)` (`Low` / `Normal` / `High`), `ESS SABRE DAC Filter` (`Fast` / `Slow` / `Minimum Phase`), and `Bit Depth` / `Sample Rate` switching via `IPolicyConfig::SetDeviceFormat`.
+- **Profiles:** reads installed Creative JSON profiles (`%ProgramData%` / `%LocalAppData%` using product-aware directory hints with `AE7` fallback) and saves custom profiles atomically under `%AppData%\sbx-command-win\profiles\*.json`.
+- **System Tray, Autostart & Global Hotkeys:** Win32 `Shell_NotifyIconW` tray, per-user `HKCU\...\Run` autostart (no admin required, `--minimized`), global hotkeys (`Ctrl+Alt+D/O/S/M/P/W`), single-instance guard (`WM_SHOW_EXISTING` wakeup), and live `IEventNotify` push sync.
+- **About & Diagnostic Log Collector:** collects Core Audio, endpoint, model, capability, and `ISoundCore` parameter trees with automatic path/username/hostname redaction, copy-to-clipboard, and native `GetSaveFileNameW` export.
+
+## Quick Start (Prebuilt Releases)
+Download the latest Windows 11 `x64` artifacts from [GitHub Releases](https://github.com/termitll/sbx-command-win/releases/latest):
+- **`sbx-command-win-v0.2.0-win64-setup.exe`** — Inno Setup 6 installer (EN/RU, per-user default with optional all-users dialog, Start Menu / optional Desktop shortcut, optional autostart, clean uninstall).
+- **`sbx-command-win-v0.2.0-win64-portable.zip`** — portable `.exe` + `README.md` + `LICENSE-MIT` (static CRT, no installation required).
+- **`SHA256SUMS.txt`** — SHA-256 checksums for the installer, portable ZIP, and unpacked executable.
+
+### CLI Flags & Diagnostics
+Release builds use `windows_subsystem = "windows"` (no console flash), so use `--probe-file <path>` when running hardware probes:
+```powershell
+# List discovered Sound Blaster render endpoints
+Start-Process -Wait .\sbx-command-win.exe -ArgumentList '--list-devices'
+
+# Write a read-only Core Audio + CtxHdC64 ISoundCore probe report
+Start-Process -Wait .\sbx-command-win.exe -ArgumentList '--probe-file','.\ae7-sc-probe.txt'
+
+# Target a specific card or preview an experimental model offline
+.\sbx-command-win.exe --device ae7
+.\sbx-command-win.exe --mock-model ae5plus
+.\sbx-command-win.exe --minimized
+```
+
+Available flags: `--mock`, `--mock-model <code>`, `--list-devices`, `--device <id|model>`, `--minimized`, `--probe`, `--probe-file <path>`, `--probe-mock`, `--help`.
+
+## Build & Package (Windows 11)
+Requires Rust with `x86_64-pc-windows-msvc`, Visual Studio Build Tools, and Windows 11 SDK (plus Inno Setup 6 for the installer):
+```powershell
+rustup target add x86_64-pc-windows-msvc
+cargo test --workspace --locked
+
+# Portable ZIP (static MSVC CRT via .cargo/config.toml, PE import & hygiene checks):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1
+
+# Installer EXE (winget install --id JRSoftware.InnoSetup -e):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-installer.ps1
+```
+
+Linux / hardware-free checks:
 ```bash
-cargo test --workspace
+cargo test --workspace --locked
 cargo run -p sbx-command-win -- --mock
 cargo run -p sbx-command-win -- --mock-model ae5plus
 cargo run -p sbx-command-win -- --list-devices
 cargo run -p sbx-command-win -- --probe-mock
 ```
 
-Build, probe, and package on Windows 11 (`x86_64-pc-windows-msvc` with VS Build Tools + Windows 11 SDK):
-```powershell
-rustup target add x86_64-pc-windows-msvc
-# Portable ZIP (static MSVC CRT via .cargo/config.toml, PE import check included):
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1
-# Installer EXE (requires Inno Setup 6: winget install --id JRSoftware.InnoSetup -e):
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-installer.ps1
-```
-Run the probe report from the GUI release executable:
-```powershell
-Start-Process -Wait .\target\x86_64-pc-windows-msvc\release\sbx-command-win.exe -ArgumentList '--probe-file','.\ae7-sc-probe.txt'
-```
-Additional CLI flags: `--list-devices`, `--device <id|model>`, `--mock-model <code>` (`ae7`, `ae5plus`, `ae5`, `ae3`, `ae9`, `ae9pe`, `generic`).
+## Repository Structure
+- `core/` (`sbx-win-core`) — state model, `CardModel` & `DeviceCapabilities`, verified GUIDs/`FxProperties` keys, `Ae7Backend` trait, `MockBackend`, and Windows `Core Audio` + `CtxHdC64.dll` (`ISoundCore`) backend
+- `profiles/` (`sbx-win-profiles`) — serde schema, bounded reads, atomic writes, and product-aware loader/saver for Creative `Profiles\*.json` and `Presets\EQ\*.json`
+- `app/` (`sbx-command-win`) — `iced 0.14` + `tiny-skia` GUI, 13-language catalog, Win32 tray/hotkeys/autostart, log collector, PE icon/`VERSIONINFO` (`build.rs`), and CLI entrypoint
+- `docs/` — UI screenshot ([`docs/screenshot.png`](docs/screenshot.png)) and verified driver/COM notes ([`docs/win11-ae7-findings.md`](docs/win11-ae7-findings.md))
+- `installer/` & `scripts/` — Inno Setup 6 installer script (`sbx-command-win.iss`), `package-portable.ps1`, and `package-installer.ps1`
+- `.cargo/` & `.github/` — static MSVC CRT config and SHA-pinned GitHub Actions CI
 
-## Features
-- **SBX & Scout Mode:** `THXEfx Master OnOff`, `Scout Mode`, `Surround`, `Crystalizer`, `X-Bass` (+ `XOver`), `Smart Volume` (`Normal`/`Loud`/`Night`), `Dialog+`.
-- **10-Band Graphic EQ:** live smooth `tiny-skia` canvas curve, preamp (`±12 dB`), 10 vertical sliders (`±24 dB`), read-only loading of Creative AE-7 EQ presets (`%ProgramData%` / `%LocalAppData%`).
-- **Profiles & Audio Quality:** reads Creative AE-7 JSON profiles (`%ProgramData%` / `%LocalAppData%`), saves custom profiles to `%AppData%\sbx-command-win\profiles\*.json`, inline searchable selectors (no `pick_list` overlay clipping bugs), `Bit Depth` / `Sample Rate` switching via `IPolicyConfig::SetDeviceFormat`.
-- **System Tray, Autostart & Global Hotkeys:** zero-extra-crate Win32 `Shell_NotifyIconW`, `HKCU\...\Run` (no admin required), `RegisterHotKey` (`Ctrl+Alt+D/O/S/M/P/W`), `--minimized`, live `IEventNotify` push sync.
-- **Portable Windows Release & Installer:**
-  - `windows_subsystem = "windows"` in release builds (no console window flash; use `--probe-file <path>` for CLI probes).
-  - Single-instance guard (`Local\sbx-command-win-single-instance` mutex; bypassed for `--probe` / `--probe-file` / `--probe-mock` / `--help`); launching again without `--minimized` brings the existing tray window to the front.
-  - Embedded window, tray, and PE executable icon (`app/assets/sbx-command-win.ico`, `icon32.rgba`, `icon32.png`, derived from `app/assets/sbx-command.svg`) plus PE `VERSIONINFO` compiled via `app/build.rs` when `rc.exe` is available.
-  - Release optimization (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`).
-  - Static MSVC CRT (`-C target-feature=+crt-static` in `.cargo/config.toml`): no `VCRUNTIME140.dll` / VC++ Redistributable required on clean Windows 11 machines.
-  - `scripts/package-portable.ps1` produces `dist\sbx-command-win-v<ver>-win64-portable.zip` (`.exe`, `README.md`, `LICENSE-MIT`) with PE import & hygiene checks.
-  - `scripts/package-installer.ps1` + `installer/sbx-command-win.iss` (Inno Setup 6, EN/RU, per-user by default with optional all-users dialog, Start Menu / optional Desktop shortcut, optional autostart matching `HKCU\...\Run`, uninstall cleanup) produces `dist\sbx-command-win-v<ver>-win64-setup.exe`.
-  - `dist\SHA256SUMS.txt` tracks SHA-256 hashes for all generated artifacts.
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-See [docs/win11-ae7-findings.md](docs/win11-ae7-findings.md) for verified driver/COM notes and [CHANGELOG.md](CHANGELOG.md) for release history.
+## License
+Licensed under `MIT OR Apache-2.0` (see [LICENSE-MIT](LICENSE-MIT)).
+
+---
+
+**Disclaimer:** This is an independent, unofficial open-source project (`sbx-command-win`) and is not affiliated with, endorsed by, or sponsored by Creative Technology Ltd. Sound Blaster is a registered trademark of Creative Technology Ltd. All other trademarks are the property of their respective owners.
