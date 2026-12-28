@@ -266,46 +266,46 @@ mod tests {
     use sbx_win_core::model::{OutputMode, SbxSettings};
 
     #[test]
-    fn parses_real_ae7_gaming_profile_schema() {
+    fn parses_synthetic_profile_schema() {
         let sample = r#"{
-            "Version":"1.0.0.0","Type":0,"Id":"Gaming","Name":"Gaming",
-            "DescriptionShort":"","DescriptionLong":"","Product":"AE7",
+            "Version":"1.0.0.0","Type":0,"Id":"SampleProfile","Name":"Sample Profile",
+            "DescriptionShort":"","DescriptionLong":"","Product":"SYN",
             "Order":10,"SpeakerMethod":0,
             "Settings":[
-                {"Type":0,"Surround":{"Enable":false,"Level":0.67,"Mode":0},"Crystalizer":{"Enable":false,"Level":0.3},"Bass":{"Enable":false,"Level":0.1,"XOver":80.0,"SubWooferGain":false},"SVM":{"Enable":false,"Level":0.74,"Mode":0,"PlusMode":0},"DialogPlus":{"Enable":false,"Level":0.5,"Mode":0},"Scout":{"Enable":false},"SBXMaster":{"Enable":false,"SurroundEnable":true,"CrystalizerEnable":true,"XBassEnable":true,"SVMEnable":true,"DialogPlusEnable":false}},
-                {"Type":1,"Surround":{"Enable":false,"Level":0.67,"Mode":0},"Crystalizer":{"Enable":false,"Level":0.3},"Bass":{"Enable":false,"Level":0.1,"XOver":80.0,"SubWooferGain":false},"SVM":{"Enable":false,"Level":0.74,"Mode":0,"PlusMode":0},"DialogPlus":{"Enable":false,"Level":0.5,"Mode":0},"Scout":{"Enable":false},"SBXMaster":{"Enable":true,"SurroundEnable":true,"CrystalizerEnable":true,"XBassEnable":true,"SVMEnable":true,"DialogPlusEnable":false}}
+                {"Type":0,"Surround":{"Enable":false,"Level":0.42,"Mode":0},"Crystalizer":{"Enable":false,"Level":0.25},"Bass":{"Enable":false,"Level":0.15,"XOver":90.0,"SubWooferGain":false},"SVM":{"Enable":false,"Level":0.55,"Mode":0,"PlusMode":0},"DialogPlus":{"Enable":false,"Level":0.35,"Mode":0},"Scout":{"Enable":false},"SBXMaster":{"Enable":false,"SurroundEnable":true,"CrystalizerEnable":true,"XBassEnable":true,"SVMEnable":true,"DialogPlusEnable":false}},
+                {"Type":1,"Surround":{"Enable":false,"Level":0.42,"Mode":0},"Crystalizer":{"Enable":false,"Level":0.25},"Bass":{"Enable":false,"Level":0.15,"XOver":90.0,"SubWooferGain":false},"SVM":{"Enable":false,"Level":0.55,"Mode":0,"PlusMode":0},"DialogPlus":{"Enable":false,"Level":0.35,"Mode":0},"Scout":{"Enable":false},"SBXMaster":{"Enable":true,"SurroundEnable":true,"CrystalizerEnable":true,"XBassEnable":true,"SVMEnable":true,"DialogPlusEnable":false}}
             ]
         }"#;
         let profile: CreativeProfile = serde_json::from_str(sample).unwrap();
-        assert_eq!(profile.id, "Gaming");
+        assert_eq!(profile.id, "SampleProfile");
         let hp = profile.to_sbx_settings(OutputMode::Headphones).unwrap();
         assert!(hp.master_enabled);
-        assert!((hp.surround_level - 0.67).abs() < 1e-6);
-        assert!((hp.crystalizer_level - 0.30).abs() < 1e-6);
-        assert!((hp.bass_xover_hz - 80.0).abs() < 1e-6);
+        assert!((hp.surround_level - 0.42).abs() < 1e-6);
+        assert!((hp.crystalizer_level - 0.25).abs() < 1e-6);
+        assert!((hp.bass_xover_hz - 90.0).abs() < 1e-6);
         let spk = profile.to_sbx_settings(OutputMode::Speakers).unwrap();
         assert!(!spk.master_enabled);
     }
 
     #[test]
-    fn parses_real_ae7_eq_preset_schema() {
+    fn parses_synthetic_eq_preset_schema() {
         let sample = r#"{
-            "Version":"1.0.0.0","Product":"AE7","Id":"Gaming","Name":"","Type":0,"Order":120,
+            "Version":"1.0.0.0","Product":"SYN","Id":"SampleEq","Name":"","Type":0,"Order":120,
             "Settings":[
                 {"Type":"Speaker","Unit":"dB","PreAmp":0.0,"Bands":[
-                    {"Frequency":31,"Value":0},{"Frequency":62,"Value":0},{"Frequency":125,"Value":3},
-                    {"Frequency":250,"Value":-2},{"Frequency":500,"Value":0},{"Frequency":1000,"Value":3},
-                    {"Frequency":2000,"Value":0},{"Frequency":4000,"Value":0},{"Frequency":8000,"Value":3},
-                    {"Frequency":16000,"Value":2}
+                    {"Frequency":31,"Value":1},{"Frequency":62,"Value":0},{"Frequency":125,"Value":2},
+                    {"Frequency":250,"Value":-1},{"Frequency":500,"Value":0},{"Frequency":1000,"Value":2},
+                    {"Frequency":2000,"Value":1},{"Frequency":4000,"Value":0},{"Frequency":8000,"Value":2},
+                    {"Frequency":16000,"Value":1}
                 ]}
             ]
         }"#;
         let preset: CreativeEqPreset = serde_json::from_str(sample).unwrap();
         let eq = preset.to_eq_state(OutputMode::Speakers).unwrap();
-        assert_eq!(eq.preset_name, "Gaming");
-        assert_eq!(eq.bands_db[2], 3.0);
-        assert_eq!(eq.bands_db[3], -2.0);
-        assert_eq!(eq.bands_db[9], 2.0);
+        assert_eq!(eq.preset_name, "Sample Eq");
+        assert_eq!(eq.bands_db[2], 2.0);
+        assert_eq!(eq.bands_db[3], -1.0);
+        assert_eq!(eq.bands_db[9], 1.0);
     }
 
     #[test]

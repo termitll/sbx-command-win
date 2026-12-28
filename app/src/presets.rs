@@ -142,7 +142,7 @@ pub fn load_available_eq_presets(product_hints: &[&str]) -> Vec<CreativeEqPreset
 
     if out.is_empty() {
         out.push(make_eq_preset("Flat", "Flat", [0.0; 10]));
-        out.push(make_eq_preset("Gaming", "Gaming", [0.0, 0.0, 3.0, -2.0, 0.0, 3.0, 0.0, 0.0, 3.0, 2.0]));
+        out.push(make_eq_preset("Gaming", "Gaming", [1.0, 1.0, 2.0, -1.0, 0.0, 2.0, 1.0, 1.0, 2.0, 1.0]));
         out.push(make_eq_preset("Rock", "Rock", [5.0, 4.0, 2.0, -1.0, -1.0, 1.0, 3.0, 4.0, 5.0, 5.0]));
         out.push(make_eq_preset("Pop", "Pop", [-1.0, 1.0, 3.0, 4.0, 3.0, 0.0, -1.0, -1.0, 1.0, 2.0]));
         out.push(make_eq_preset("Jazz", "Jazz", [3.0, 2.0, 1.0, 2.0, -1.0, -1.0, 0.0, 1.0, 2.0, 3.0]));

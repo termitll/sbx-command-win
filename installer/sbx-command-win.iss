@@ -1,4 +1,4 @@
-; Inno Setup 6 installer script for sbx-command-win (Sound Blaster AE-7 Controller).
+; Inno Setup 6 installer script for sbx-command-win (independent audio controller compatible with Sound Blaster AE-series).
 ; Packages ONLY sbx-command-win.exe (static CRT, no external runtimes), README.md, LICENSE-MIT, LICENSE-APACHE, and THIRD_PARTY_LICENSES.txt.
 ; NO proprietary Creative binaries are ever bundled.
 ;
@@ -18,7 +18,7 @@ AppId={{8E5F4B2C-6F1A-4D7E-9A3B-5C1D2E4F6A7B}
 AppName=sbx-command-win
 AppVersion={#AppVersion}
 AppVerName=sbx-command-win {#AppVersion}
-AppPublisher=sbx-command-win
+AppPublisher=termitll / sbx-command-win contributors
 DefaultDirName={autopf}\sbx-command-win
 DefaultGroupName=sbx-command-win
 DisableProgramGroupPage=yes
@@ -39,7 +39,8 @@ SolidCompression=yes
 WizardStyle=modern
 VersionInfoVersion={#AppVersion}.0
 VersionInfoProductName=sbx-command-win
-VersionInfoDescription=sbx-command-win Setup (Sound Blaster AE-7 Controller)
+VersionInfoCopyright=Copyright (c) 2026 termitll and sbx-command-win contributors. MIT OR Apache-2.0.
+VersionInfoDescription=sbx-command-win Setup (Independent audio controller compatible with Sound Blaster AE-series)
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

@@ -74,9 +74,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "sbx-command-win (Sound Blaster AE-7 Controller)"
+            VALUE "CompanyName", "termitll / sbx-command-win contributors"
+            VALUE "FileDescription", "sbx-command-win (Independent audio controller compatible with Sound Blaster AE-series)"
             VALUE "FileVersion", "{ver}.0"
             VALUE "InternalName", "sbx-command-win"
+            VALUE "LegalCopyright", "Copyright (c) 2026 termitll and sbx-command-win contributors. Licensed under MIT OR Apache-2.0."
             VALUE "OriginalFilename", "sbx-command-win.exe"
             VALUE "ProductName", "sbx-command-win"
             VALUE "ProductVersion", "{ver}.0"
