@@ -50,6 +50,14 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
 
 /// Open the hardcoded GitHub repository URL in the default browser (never invokes a shell).
 pub fn open_repo_url() -> Result<(), String> {
+    open_allowlisted_url(APP_REPO_URL)
+}
+
+/// Open a release/repository URL strictly allowlisted under `APP_REPO_URL`.
+pub fn open_allowlisted_url(url: &str) -> Result<(), String> {
+    if !url.starts_with(APP_REPO_URL) {
+        return Err("Refusing to open non-repository URL".to_string());
+    }
     #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::ShellExecuteW;
@@ -57,15 +65,12 @@ pub fn open_repo_url() -> Result<(), String> {
         use windows_core::PCWSTR;
 
         let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-        let url: Vec<u16> = APP_REPO_URL
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
         let res = unsafe {
             ShellExecuteW(
                 None,
                 PCWSTR(op.as_ptr()),
-                PCWSTR(url.as_ptr()),
+                PCWSTR(url_w.as_ptr()),
                 PCWSTR::null(),
                 PCWSTR::null(),
                 SW_SHOWNORMAL,
@@ -78,13 +83,37 @@ pub fn open_repo_url() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        Err(format!("Open manually: {APP_REPO_URL}"))
+        Err(format!("Open manually: {url}"))
     }
 }
 
 /// Open a native Save File dialog for exporting the diagnostic report (`*.txt`).
 /// Returns `Ok(None)` if the user cancelled.
 pub fn pick_save_log_path(title: &str) -> Result<Option<PathBuf>, String> {
+    pick_save_path(
+        title,
+        "sbx-command-win-diagnostics.txt",
+        "Text files (*.txt)\0*.txt\0All files (*.*)\0*.*\0\0",
+        "txt",
+    )
+}
+
+/// Open a native Save File dialog for exporting a profile/EQ preset (`*.json`).
+pub fn pick_save_json_path(title: &str, default_name: &str) -> Result<Option<PathBuf>, String> {
+    pick_save_path(
+        title,
+        default_name,
+        "JSON files (*.json)\0*.json\0All files (*.*)\0*.*\0\0",
+        "json",
+    )
+}
+
+fn pick_save_path(
+    title: &str,
+    default_name: &str,
+    filter_spec: &str,
+    def_ext_str: &str,
+) -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
         use windows::Win32::UI::Controls::Dialogs::{
@@ -94,17 +123,13 @@ pub fn pick_save_log_path(title: &str) -> Result<Option<PathBuf>, String> {
         use windows_core::{PCWSTR, PWSTR};
 
         let mut file_buf = [0u16; 512];
-        let default_name: Vec<u16> = "sbx-command-win-diagnostics.txt"
-            .encode_utf16()
-            .collect();
-        let copy_len = default_name.len().min(file_buf.len() - 1);
-        file_buf[..copy_len].copy_from_slice(&default_name[..copy_len]);
+        let def_w: Vec<u16> = default_name.encode_utf16().collect();
+        let copy_len = def_w.len().min(file_buf.len() - 1);
+        file_buf[..copy_len].copy_from_slice(&def_w[..copy_len]);
 
-        let filter: Vec<u16> = "Text files (*.txt)\0*.txt\0All files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let filter: Vec<u16> = filter_spec.encode_utf16().collect();
         let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        let def_ext: Vec<u16> = "txt".encode_utf16().chain(std::iter::once(0)).collect();
+        let def_ext: Vec<u16> = def_ext_str.encode_utf16().chain(std::iter::once(0)).collect();
 
         let mut ofn = OPENFILENAMEW {
             lStructSize: core::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -129,9 +154,50 @@ pub fn pick_save_log_path(title: &str) -> Result<Option<PathBuf>, String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = (title, filter_spec, def_ext_str);
+        Ok(Some(PathBuf::from(default_name)))
+    }
+}
+
+/// Open a native Open File dialog for importing a profile/EQ preset (`*.json`).
+pub fn pick_open_json_path(title: &str) -> Result<Option<PathBuf>, String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        use windows_core::{PCWSTR, PWSTR};
+
+        let mut file_buf = [0u16; 512];
+        let filter: Vec<u16> = "JSON files (*.json)\0*.json\0All files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: core::mem::size_of::<OPENFILENAMEW>() as u32,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title_w.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        if unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+            let end = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            Ok(Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..end]))))
+        } else {
+            Ok(None)
+        }
+    }
+    #[cfg(not(windows))]
+    {
         let _ = title;
-        let path = PathBuf::from("sbx-command-win-diagnostics.txt");
-        Ok(Some(path))
+        Ok(None)
     }
 }
 

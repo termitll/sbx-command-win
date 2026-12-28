@@ -43,11 +43,16 @@ pub enum TrayCommand {
     Quit,
 }
 
-/// Snapshot kept in sync by the UI so the right-click tray menu shows live checkmarks.
+/// Snapshot kept in sync by the UI so the right-click tray menu shows live checkmarks & theme.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct TrayMenuState {
-    pub lang_ru: bool,
+    pub dark_theme: bool,
+    pub lbl_show_hide: String,
+    pub lbl_output_spk: String,
+    pub lbl_output_hp: String,
+    pub lbl_mute: String,
+    pub lbl_quit: String,
     pub output_mode: OutputMode,
     pub is_direct: bool,
     pub scout_enabled: bool,
@@ -59,7 +64,12 @@ pub struct TrayMenuState {
 impl Default for TrayMenuState {
     fn default() -> Self {
         Self {
-            lang_ru: true,
+            dark_theme: true,
+            lbl_show_hide: "Show / Hide".to_string(),
+            lbl_output_spk: "Output: Speakers".to_string(),
+            lbl_output_hp: "Output: Headphones".to_string(),
+            lbl_mute: "Mute".to_string(),
+            lbl_quit: "Quit".to_string(),
             output_mode: OutputMode::Headphones,
             is_direct: true,
             scout_enabled: false,
@@ -70,19 +80,55 @@ impl Default for TrayMenuState {
     }
 }
 
-/// Human-readable table of built-in global shortcuts shown in the Settings tab.
-pub const HOTKEY_SPECS: [(&str, &str, &str); 6] = [
-    ("Ctrl + Alt + D", "Переключить Direct Mode ↔ DSP", "Toggle Direct Mode ↔ DSP"),
-    ("Ctrl + Alt + O", "Переключить Колонки ↔ Наушники", "Toggle Speakers ↔ Headphones"),
-    ("Ctrl + Alt + S", "Переключить Scout Mode", "Toggle Scout Mode"),
-    ("Ctrl + Alt + M", "Вкл/выкл звук (Mute)", "Toggle Mute"),
-    ("Ctrl + Alt + P", "Следующий профиль SBX", "Cycle next SBX profile"),
-    ("Ctrl + Alt + W", "Показать / скрыть окно", "Show / hide window"),
-];
+/// Parse a hotkey string like `"Ctrl+Alt+D"` into `(win32_modifiers_without_norepeat, vk)`.
+/// Supports `Ctrl`, `Alt`, `Shift`, `Win` plus `A..=Z`, `0..=9`, `F1..=F12`.
+pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut mods = 0u32;
+    let mut vk: Option<u32> = None;
+    for raw_part in trimmed.split('+') {
+        let p = raw_part.trim().to_ascii_uppercase();
+        if p.is_empty() {
+            return None;
+        }
+        match p.as_str() {
+            "CTRL" | "CONTROL" => mods |= 0x0002,
+            "ALT" => mods |= 0x0001,
+            "SHIFT" => mods |= 0x0004,
+            "WIN" | "META" | "SUPER" => mods |= 0x0008,
+            s if s.len() == 1 => {
+                let ch = s.as_bytes()[0];
+                if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+                    vk = Some(u32::from(ch));
+                } else {
+                    return None;
+                }
+            }
+            s if s.starts_with('F') => {
+                let n: u32 = s[1..].parse().ok()?;
+                if (1..=12).contains(&n) {
+                    vk = Some(0x70 + n - 1);
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if mods == 0 {
+        return None;
+    }
+    vk.map(|code| (mods, code))
+}
 
 pub struct TrayController {
     rx: Receiver<TrayCommand>,
     state: Arc<Mutex<TrayMenuState>>,
+    #[allow(dead_code)]
+    bindings: Arc<Mutex<crate::settings::HotkeyBindings>>,
     #[allow(dead_code)]
     warnings: Vec<String>,
     #[cfg(windows)]
@@ -90,15 +136,26 @@ pub struct TrayController {
 }
 
 impl TrayController {
-    pub fn start(hotkeys_enabled: bool, initial_state: TrayMenuState) -> Option<Self> {
+    pub fn start(
+        hotkeys_enabled: bool,
+        initial_bindings: crate::settings::HotkeyBindings,
+        initial_state: TrayMenuState,
+    ) -> Option<Self> {
         let (tx, rx) = mpsc::channel::<TrayCommand>();
         let state = Arc::new(Mutex::new(initial_state));
+        let bindings = Arc::new(Mutex::new(initial_bindings));
         #[cfg(windows)]
         {
-            match imp::WinTrayHandle::spawn(tx, Arc::clone(&state), hotkeys_enabled) {
+            match imp::WinTrayHandle::spawn(
+                tx,
+                Arc::clone(&state),
+                Arc::clone(&bindings),
+                hotkeys_enabled,
+            ) {
                 Ok((handle, warnings)) => Some(Self {
                     rx,
                     state,
+                    bindings,
                     warnings,
                     imp: handle,
                 }),
@@ -107,7 +164,7 @@ impl TrayController {
         }
         #[cfg(not(windows))]
         {
-            let _ = (tx, hotkeys_enabled, rx, state);
+            let _ = (tx, hotkeys_enabled, rx, state, bindings);
             None
         }
     }
@@ -117,9 +174,21 @@ impl TrayController {
     }
 
     pub fn update_state(&self, next: TrayMenuState) {
+        let dark = next.dark_theme;
         if let Ok(mut guard) = self.state.lock() {
             *guard = next;
         }
+        #[cfg(windows)]
+        self.imp.notify_theme(dark);
+        #[cfg(not(windows))]
+        let _ = dark;
+    }
+
+    pub fn update_hotkeys(&self, enabled: bool, next_bindings: crate::settings::HotkeyBindings) {
+        if let Ok(mut guard) = self.bindings.lock() {
+            *guard = next_bindings;
+        }
+        self.set_hotkeys_enabled(enabled);
     }
 
     pub fn set_hotkeys_enabled(&self, enabled: bool) {
@@ -157,9 +226,11 @@ mod imp {
     use std::time::Duration;
 
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+        HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
     };
     use windows::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -174,13 +245,18 @@ mod imp {
         WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
         WS_OVERLAPPEDWINDOW,
     };
-    use windows_core::PCWSTR;
+    use windows_core::{PCSTR, PCWSTR};
 
-    use super::{TRAY_CLASS_NAME, TRAY_WINDOW_TITLE, TrayCommand, TrayMenuState, wm_show_existing};
+    use super::{
+        TRAY_CLASS_NAME, TRAY_WINDOW_TITLE, TrayCommand, TrayMenuState, parse_hotkey,
+        wm_show_existing,
+    };
+    use crate::settings::HotkeyBindings;
     use sbx_win_core::OutputMode;
 
     const WM_TRAY_ICON: u32 = WM_APP + 1;
     const WM_RELOAD_HOTKEYS: u32 = WM_APP + 2;
+    const WM_SET_THEME: u32 = WM_APP + 4;
 
     const HK_DIRECT: i32 = 1;
     const HK_OUTPUT: i32 = 2;
@@ -189,14 +265,36 @@ mod imp {
     const HK_PROFILE: i32 = 5;
     const HK_WINDOW: i32 = 6;
 
-    const HOTKEYS: [(i32, u32, &str); 6] = [
-        (HK_DIRECT, 0x44, "Ctrl+Alt+D"),  // D
-        (HK_OUTPUT, 0x4F, "Ctrl+Alt+O"),  // O
-        (HK_SCOUT, 0x53, "Ctrl+Alt+S"),   // S
-        (HK_MUTE, 0x4D, "Ctrl+Alt+M"),    // M
-        (HK_PROFILE, 0x50, "Ctrl+Alt+P"), // P
-        (HK_WINDOW, 0x57, "Ctrl+Alt+W"),  // W
-    ];
+    /// Apply Windows 10/11 dark/light theme to Win32 popup context menus via `uxtheme.dll`
+    /// ordinals `#135` (`SetPreferredAppMode`: 2=ForceDark, 3=ForceLight) and `#136`
+    /// (`FlushMenuThemes`). Loaded strictly from `System32`; silently no-ops if unavailable.
+    fn apply_win32_menu_theme(dark: bool) {
+        type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
+        type FlushMenuThemesFn = unsafe extern "system" fn();
+
+        let dll_name = wide_z("uxtheme.dll");
+        let Ok(hmod) = (unsafe {
+            LoadLibraryExW(PCWSTR(dll_name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        }) else {
+            return;
+        };
+        unsafe {
+            if let Some(f) = GetProcAddress(hmod, PCSTR(135usize as *const u8)) {
+                let set_mode = core::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    SetPreferredAppModeFn,
+                >(f);
+                let _ = set_mode(if dark { 2 } else { 3 });
+            }
+            if let Some(f) = GetProcAddress(hmod, PCSTR(136usize as *const u8)) {
+                let flush = core::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    FlushMenuThemesFn,
+                >(f);
+                flush();
+            }
+        }
+    }
 
     const CMD_SHOW_HIDE: usize = 100;
     const CMD_OUT_SPK: usize = 101;
@@ -214,6 +312,7 @@ mod imp {
     struct TrayContext {
         tx: Sender<TrayCommand>,
         state: Arc<Mutex<TrayMenuState>>,
+        bindings: Arc<Mutex<HotkeyBindings>>,
         hotkeys_requested: Arc<AtomicBool>,
         shutdown_requested: Arc<AtomicBool>,
         hotkeys_registered: Cell<bool>,
@@ -240,6 +339,7 @@ mod imp {
         pub fn spawn(
             tx: Sender<TrayCommand>,
             state: Arc<Mutex<TrayMenuState>>,
+            bindings: Arc<Mutex<HotkeyBindings>>,
             hotkeys_enabled: bool,
         ) -> Result<(Self, Vec<String>), String> {
             let hotkeys_requested = Arc::new(AtomicBool::new(hotkeys_enabled));
@@ -254,9 +354,14 @@ mod imp {
                 .name("sbx-tray".to_string())
                 .spawn(move || {
                     let _alive_guard = AliveGuard(alive_clone);
-                    if let Err(err) =
-                        run_tray_loop(tx, state, hk_req_clone, sd_clone, &ready_tx)
-                    {
+                    if let Err(err) = run_tray_loop(
+                        tx,
+                        state,
+                        bindings,
+                        hk_req_clone,
+                        sd_clone,
+                        &ready_tx,
+                    ) {
                         let _ = ready_tx.send(Err(err));
                     }
                 })
@@ -280,6 +385,16 @@ mod imp {
 
         pub fn is_alive(&self) -> bool {
             self.alive.load(Ordering::Acquire)
+        }
+
+        pub fn notify_theme(&self, dark: bool) {
+            let raw = self.hwnd_raw.load(Ordering::Acquire);
+            if raw != 0 {
+                let hwnd = HWND(raw as *mut c_void);
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_SET_THEME, WPARAM(usize::from(dark)), LPARAM(0));
+                }
+            }
         }
 
         pub fn set_hotkeys_enabled(&self, enabled: bool) {
@@ -310,16 +425,28 @@ mod imp {
         }
     }
 
-    fn apply_hotkeys(hwnd: HWND, enable: bool) -> Vec<String> {
+    fn apply_hotkeys(hwnd: HWND, enable: bool, bindings: &HotkeyBindings) -> Vec<String> {
         let mut warnings = Vec::new();
-        for (id, vk, label) in HOTKEYS {
+        let entries = [
+            (HK_DIRECT, bindings.direct.as_str()),
+            (HK_OUTPUT, bindings.output.as_str()),
+            (HK_SCOUT, bindings.scout.as_str()),
+            (HK_MUTE, bindings.mute.as_str()),
+            (HK_PROFILE, bindings.profile.as_str()),
+            (HK_WINDOW, bindings.window.as_str()),
+        ];
+        for (id, spec) in entries {
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), id);
             }
-            if enable {
-                let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-                if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), id, mods, vk) } {
-                    warnings.push(format!("Hotkey {label} unavailable: {}", e.message()));
+            if enable && !spec.trim().is_empty() {
+                if let Some((mods_raw, vk)) = parse_hotkey(spec) {
+                    let mods = HOT_KEY_MODIFIERS(mods_raw) | MOD_NOREPEAT;
+                    if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), id, mods, vk) } {
+                        warnings.push(format!("Hotkey {spec} unavailable: {}", e.message()));
+                    }
+                } else {
+                    warnings.push(format!("Invalid hotkey syntax: {spec}"));
                 }
             }
         }
@@ -360,10 +487,14 @@ mod imp {
     fn run_tray_loop(
         tx: Sender<TrayCommand>,
         state: Arc<Mutex<TrayMenuState>>,
+        bindings: Arc<Mutex<HotkeyBindings>>,
         hotkeys_requested: Arc<AtomicBool>,
         shutdown_requested: Arc<AtomicBool>,
         ready_tx: &Sender<Result<(isize, Vec<String>), String>>,
     ) -> Result<(), String> {
+        let initial_dark = state.lock().map(|g| g.dark_theme).unwrap_or(true);
+        apply_win32_menu_theme(initial_dark);
+
         let class_name = wide_z(TRAY_CLASS_NAME);
         let hinst = HINSTANCE(unsafe { GetModuleHandleW(None).map_err(|e| e.message())? }.0);
 
@@ -398,6 +529,7 @@ mod imp {
         let ctx = Box::new(TrayContext {
             tx,
             state,
+            bindings: Arc::clone(&bindings),
             hotkeys_requested: Arc::clone(&hotkeys_requested),
             shutdown_requested,
             hotkeys_registered: Cell::new(false),
@@ -413,7 +545,8 @@ mod imp {
         let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
 
         let want_hk = hotkeys_requested.load(Ordering::Acquire);
-        let warnings = apply_hotkeys(hwnd, want_hk);
+        let snap_bind = bindings.lock().map(|g| g.clone()).unwrap_or_default();
+        let warnings = apply_hotkeys(hwnd, want_hk, &snap_bind);
         unsafe {
             (*ctx_ptr).hotkeys_registered.set(want_hk);
         }
@@ -446,7 +579,7 @@ mod imp {
 
     fn show_context_menu(hwnd: HWND, tx: Sender<TrayCommand>, state: Arc<Mutex<TrayMenuState>>) {
         let snap = state.lock().map(|g| g.clone()).unwrap_or_default();
-        let ru = snap.lang_ru;
+        apply_win32_menu_theme(snap.dark_theme);
         let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
             return;
         };
@@ -468,38 +601,23 @@ mod imp {
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
         };
 
-        add(CMD_SHOW_HIDE, if ru { "Показать / скрыть" } else { "Show / Hide" }, false, false);
+        add(CMD_SHOW_HIDE, &snap.lbl_show_hide, false, false);
         sep();
         add(
             CMD_OUT_SPK,
-            if ru { "Выход: Колонки" } else { "Output: Speakers" },
+            &snap.lbl_output_spk,
             snap.output_mode == OutputMode::Speakers,
             false,
         );
         add(
             CMD_OUT_HP,
-            if ru { "Выход: Наушники" } else { "Output: Headphones" },
+            &snap.lbl_output_hp,
             snap.output_mode == OutputMode::Headphones,
             false,
         );
-        add(
-            CMD_DIRECT,
-            "Direct Mode",
-            snap.is_direct,
-            false,
-        );
-        add(
-            CMD_SCOUT,
-            "Scout Mode",
-            snap.scout_enabled,
-            snap.is_direct,
-        );
-        add(
-            CMD_MUTE,
-            if ru { "Выкл. звук (Mute)" } else { "Mute" },
-            snap.muted,
-            false,
-        );
+        add(CMD_DIRECT, "Direct Mode", snap.is_direct, false);
+        add(CMD_SCOUT, "Scout Mode", snap.scout_enabled, snap.is_direct);
+        add(CMD_MUTE, &snap.lbl_mute, snap.muted, false);
 
         if !snap.profile_names.is_empty() {
             sep();
@@ -514,7 +632,7 @@ mod imp {
         }
 
         sep();
-        add(CMD_QUIT, if ru { "Выход" } else { "Quit" }, false, false);
+        add(CMD_QUIT, &snap.lbl_quit, false, false);
 
         let mut pt = POINT::default();
         unsafe {
@@ -592,9 +710,14 @@ mod imp {
                     }
                     return LRESULT(0);
                 }
+                WM_SET_THEME => {
+                    apply_win32_menu_theme(wparam.0 != 0);
+                    return LRESULT(0);
+                }
                 WM_RELOAD_HOTKEYS => {
                     let enable = ctx.hotkeys_requested.load(Ordering::Acquire);
-                    let _ = apply_hotkeys(hwnd, enable);
+                    let snap_bind = ctx.bindings.lock().map(|g| g.clone()).unwrap_or_default();
+                    let _ = apply_hotkeys(hwnd, enable, &snap_bind);
                     ctx.hotkeys_registered.set(enable);
                     return LRESULT(0);
                 }
@@ -602,7 +725,8 @@ mod imp {
                     if !ctx.shutdown_requested.load(Ordering::Acquire) {
                         return LRESULT(0);
                     }
-                    let _ = apply_hotkeys(hwnd, false);
+                    let empty = HotkeyBindings::default();
+                    let _ = apply_hotkeys(hwnd, false, &empty);
                     let nid = NOTIFYICONDATAW {
                         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                         hWnd: hwnd,
@@ -623,5 +747,20 @@ mod imp {
             }
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hotkey;
+
+    #[test]
+    fn parses_valid_and_rejects_invalid_hotkeys() {
+        assert_eq!(parse_hotkey("Ctrl+Alt+D"), Some((0x0003, u32::from(b'D'))));
+        assert_eq!(parse_hotkey("ctrl + shift + f10"), Some((0x0006, 0x79)));
+        assert_eq!(parse_hotkey("Win+0"), Some((0x0008, u32::from(b'0'))));
+        assert_eq!(parse_hotkey(""), None);
+        assert_eq!(parse_hotkey("D"), None);
+        assert_eq!(parse_hotkey("Ctrl+F13"), None);
     }
 }

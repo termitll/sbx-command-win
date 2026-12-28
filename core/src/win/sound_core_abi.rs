@@ -65,6 +65,13 @@ pub mod feature {
     pub const SPEAKER_ENHANCEMENT: u32 = 0x1000_0080;
     pub const SPEAKER_CALIBRATOR: u32 = 0x1000_0100;
     pub const SIMPLE_SURROUND: u32 = 0x1000_0200;
+    pub const VIP_VOICE_FX: u32 = 0x2000_0001;
+    pub const VIP_NR: u32 = 0x2000_0004;
+    pub const VIP_AEC: u32 = 0x2000_0008;
+    pub const VIP_MIC_SVM: u32 = 0x2000_0010;
+    pub const VIP_MIC_EQ: u32 = 0x2000_0040;
+    pub const DTS_INTERACTIVE: u32 = 0x5000_0002;
+    pub const DDLIVE: u32 = 0x5000_0003;
     pub const EFX_MASTER_CONTROL: u32 = 0x6000_0001;
     pub const EFFECTS_PROFILE: u32 = 0x7000_0002;
     pub const SURROUND_TYPE: u32 = 0x8000_0001;
@@ -73,6 +80,9 @@ pub mod feature {
 /// `_etParamMalcolmDeviceControl`
 pub mod param_malcolm {
     pub const LINE_OUT_CONFIG: u32 = 0;
+    pub const LINE_MIC1_CONFIG: u32 = 1;
+    pub const LINE_MIC2_CONFIG: u32 = 2;
+    pub const SPDIF_OUT_SOURCE_SELECT: u32 = 3;
     pub const HP_JACK_MUTE_SPEAKER: u32 = 6;
     pub const HP_JACK_OPTIMIZE_HP: u32 = 7;
     pub const JACK_INFO: u32 = 8;
@@ -161,6 +171,86 @@ pub mod param_eq {
     pub const PREAMP_GAIN: u32 = 1;
     pub const BAND0_GAIN: u32 = 2;
     pub const ACTIVE_PRESET: u32 = 258;
+}
+
+/// `Direct Monitor Control` (`0x0100_0005`).
+pub mod param_direct_monitor {
+    pub const LINE_IN1: u32 = 0;
+    pub const MIC1: u32 = 1;
+    pub const FP_MIC1: u32 = 2;
+    pub const FP_AUX1: u32 = 3;
+    pub const LINE_IN2: u32 = 4;
+    pub const MIC2: u32 = 5;
+}
+
+/// `Bass Management` (`0x1000_0040`).
+pub mod param_bass_mgmt {
+    pub const ENABLE: u32 = 0;
+    pub const CROSSOVER_HZ: u32 = 1;
+    pub const SMALL_FRONT: u32 = 2;
+    pub const SMALL_CENTER: u32 = 3;
+    pub const SMALL_REAR: u32 = 4;
+    pub const SMALL_SIDE: u32 = 5;
+    pub const SUBWOOFER_BOOST: u32 = 6;
+}
+
+/// `Speaker Calibrator` (`0x1000_0100`).
+pub mod param_speaker_cal {
+    pub const CENTER_EQ_ENABLE: u32 = 0;
+    pub const LEVEL_BASE: u32 = 1;  // 1..=8 (FL, FR, FC, LFE, RL, RR, SL, SR)
+    pub const INVERT_BASE: u32 = 9; // 9..=16
+    pub const DELAY_BASE: u32 = 17; // 17..=24 (0.0..=0.015 s)
+}
+
+/// `VIP VoiceFx` (`0x2000_0001`).
+pub mod param_voice_fx {
+    pub const ENABLE: u32 = 0;
+    pub const FORMANT1_HZ: u32 = 1;
+    pub const FORMANT2_HZ: u32 = 2;
+    pub const FORMANT3_HZ: u32 = 3;
+    pub const PITCH_MOD: u32 = 4;
+    pub const ENVELOPE_MOD: u32 = 5;
+    pub const PITCH_VAR: u32 = 6;
+    pub const QUIVER_DEPTH: u32 = 7;
+    pub const CONTOUR_DEPTH: u32 = 8;
+}
+
+/// `VIP Noise Reduction` (`0x2000_0004`).
+pub mod param_vip_nr {
+    pub const ENABLE: u32 = 0;
+    pub const STRENGTH: u32 = 1;
+}
+
+/// `VIP AEC` (`0x2000_0008`).
+pub mod param_vip_aec {
+    pub const ENABLE: u32 = 0;
+    pub const DELAY_MS: u32 = 1;
+    pub const AUTO_DELAY: u32 = 2;
+}
+
+/// `VIP Mic Smart Volume` (`0x2000_0010`).
+pub mod param_vip_mic_svm {
+    pub const ENABLE: u32 = 0;
+    pub const STRENGTH: u32 = 1;
+}
+
+/// `VIP Mic EQ` (`0x2000_0040`).
+pub mod param_vip_mic_eq {
+    pub const ENABLE: u32 = 0;
+    pub const BAND0_LEVEL: u32 = 2; // 2..=9 (-12..=12 dB)
+}
+
+/// `DTSInteractive Encoder` (`0x5000_0002`).
+pub mod param_dts {
+    pub const ENABLE: u32 = 0;
+    pub const NEO_PC_ENABLE: u32 = 1;
+    pub const NEO_PC_MODE: u32 = 2;
+    pub const NEO_PC_LEVEL: u32 = 3;
+}
+
+/// `DDLive Encoder` (`0x5000_0003`).
+pub mod param_ddl {
+    pub const ENABLE: u32 = 0;
 }
 
 /// `_etEventMask`

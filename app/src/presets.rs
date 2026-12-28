@@ -6,7 +6,7 @@ use sbx_win_core::SbxSettings;
 use sbx_win_profiles::{
     CreativeEqPreset, CreativeEqSetting, CreativeProfile, EqBandJson, creative_product_eq_dirs,
     creative_product_profile_dirs, load_eq_presets_from_dir, load_profiles_from_dir,
-    user_profiles_dir,
+    user_eq_presets_dir, user_profiles_dir,
 };
 
 pub fn load_available_profiles(product_hints: &[&str]) -> Vec<CreativeProfile> {
@@ -126,7 +126,11 @@ pub fn load_available_eq_presets(product_hints: &[&str]) -> Vec<CreativeEqPreset
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for dir in creative_product_eq_dirs(product_hints) {
+    // User-saved EQ presets take priority over Creative defaults with the same ID.
+    let mut dirs = vec![user_eq_presets_dir()];
+    dirs.extend(creative_product_eq_dirs(product_hints));
+
+    for dir in dirs {
         for p in load_eq_presets_from_dir(&dir) {
             if seen.insert(p.id.to_ascii_lowercase()) {
                 out.push(p);

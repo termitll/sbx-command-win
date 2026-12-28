@@ -2,8 +2,9 @@
 
 use crate::backend::{Ae7Backend, BackendError, BackendKind, BackendResult, ProbeReport};
 use crate::model::{
-    Ae7State, AudioQuality, CardModel, DacFilter, DeviceCapabilities, DirectModeState, EqState,
-    HeadphoneGain, MixFormat, OutputMode, SbxSettings,
+    Ae7State, AudioQuality, BassManagementState, CardModel, CrystalVoiceState, DacFilter,
+    DeviceCapabilities, DeviceControlState, DirectModeState, DirectMonitorState, EncoderState,
+    EqState, HeadphoneGain, MixFormat, OutputMode, SbxSettings, SpeakerCalibratorState,
 };
 
 pub struct MockBackend {
@@ -103,6 +104,10 @@ impl Ae7Backend for MockBackend {
 
     fn set_direct_mode(&mut self, mode: DirectModeState) -> BackendResult<()> {
         self.state.direct_mode = mode;
+        self.state.speaker_config_mask = match mode {
+            DirectModeState::DirectMode => 0x9000_0000,
+            DirectModeState::DspMode => 0x8000_0000,
+        };
         self.sync_mix_format_for_mode();
         Ok(())
     }
@@ -183,6 +188,62 @@ impl Ae7Backend for MockBackend {
             return Err(BackendError::LockedInDirectMode("EQ"));
         }
         self.state.eq = eq.clone();
+        Ok(())
+    }
+
+    fn set_speaker_config(&mut self, mask: u32) -> BackendResult<()> {
+        self.state.speaker_config_mask = mask;
+        self.state.direct_mode = if mask == 0x9000_0000 {
+            DirectModeState::DirectMode
+        } else {
+            DirectModeState::DspMode
+        };
+        self.sync_mix_format_for_mode();
+        Ok(())
+    }
+
+    fn apply_device_ctrl(
+        &mut self,
+        _prev: &DeviceControlState,
+        next: &DeviceControlState,
+    ) -> BackendResult<()> {
+        self.state.device_ctrl = next.clone();
+        Ok(())
+    }
+
+    fn apply_bass_mgmt(&mut self, next: &BassManagementState) -> BackendResult<()> {
+        if self.state.direct_mode.effects_locked() {
+            return Err(BackendError::LockedInDirectMode("Bass Management"));
+        }
+        self.state.bass_mgmt = next.clone();
+        Ok(())
+    }
+
+    fn apply_speaker_cal(&mut self, next: &SpeakerCalibratorState) -> BackendResult<()> {
+        self.state.speaker_cal = next.clone();
+        Ok(())
+    }
+
+    fn apply_encoders(
+        &mut self,
+        _prev: &EncoderState,
+        next: &EncoderState,
+    ) -> BackendResult<()> {
+        self.state.encoders = next.clone();
+        Ok(())
+    }
+
+    fn apply_direct_monitor(&mut self, next: &DirectMonitorState) -> BackendResult<()> {
+        self.state.direct_monitor = next.clone();
+        Ok(())
+    }
+
+    fn apply_crystal_voice(
+        &mut self,
+        _prev: &CrystalVoiceState,
+        next: &CrystalVoiceState,
+    ) -> BackendResult<()> {
+        self.state.crystal_voice = next.clone();
         Ok(())
     }
 
@@ -321,6 +382,11 @@ mod tests {
         // Secondary MSHDAudio daughter codecs must be skipped.
         assert_eq!(CardModel::detect_from_names("Sound Blaster AE-9s", ""), None);
         assert_eq!(CardModel::detect_from_names("Sound Blaster AE-9PEs", ""), None);
+        // Level 2 experimental Z-series / Recon3D detection.
+        assert_eq!(CardModel::detect_from_names("Speakers (Sound Blaster ZxR)", ""), Some(CardModel::SbZxR));
+        assert_eq!(CardModel::detect_from_names("Speakers (Sound Blaster Z SE)", ""), Some(CardModel::SbZSe));
+        assert_eq!(CardModel::detect_from_names("Speakers (Sound Blaster Z)", ""), Some(CardModel::SbZ));
+        assert_eq!(CardModel::detect_from_names("Speakers (Sound Blaster Recon3D)", ""), Some(CardModel::Recon3d));
         // Non-Creative endpoints must be ignored.
         assert_eq!(CardModel::detect_from_names("Realtek(R) Audio", "Realtek High Definition Audio"), None);
     }

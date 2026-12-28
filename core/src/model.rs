@@ -11,6 +11,14 @@ pub const EQ_BAND_LABELS: [&str; 10] = [
     "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz",
 ];
 
+/// Channel labels for the 8-channel Speaker Calibrator (`feat=0x10000100`).
+pub const CAL_CHANNEL_LABELS: [&str; 8] = ["FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"];
+
+/// Default center frequency labels for the 8-band VIP Mic EQ (`feat=0x20000040`).
+pub const MIC_EQ_BAND_LABELS: [&str; 8] = [
+    "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "6 kHz",
+];
+
 /// Shared AE-7 output destination (`Speakers` vs `Headphones`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OutputMode {
@@ -313,7 +321,7 @@ impl fmt::Display for AudioQuality {
     }
 }
 
-/// Supported Creative Sound Blaster AE-series models sharing `oem92.inf` (`CtxHdC64.dll`).
+/// Supported Creative Sound Blaster models (AE-series from `oem92.inf`, plus Level 2 Z-series experimental).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CardModel {
     #[default]
@@ -323,17 +331,27 @@ pub enum CardModel {
     Ae3,
     Ae9,
     Ae9Pe,
+    SbZ,
+    SbZSe,
+    SbZx,
+    SbZxR,
+    Recon3d,
     GenericSoundBlaster,
 }
 
 impl CardModel {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 11] = [
         Self::Ae7,
         Self::Ae5Plus,
         Self::Ae5,
         Self::Ae3,
         Self::Ae9,
         Self::Ae9Pe,
+        Self::SbZ,
+        Self::SbZSe,
+        Self::SbZx,
+        Self::SbZxR,
+        Self::Recon3d,
     ];
 
     pub const fn display_name(self) -> &'static str {
@@ -344,6 +362,11 @@ impl CardModel {
             Self::Ae3 => "Sound BlasterX AE-3",
             Self::Ae9 => "Sound Blaster AE-9",
             Self::Ae9Pe => "Sound Blaster AE-9PE",
+            Self::SbZ => "Sound Blaster Z",
+            Self::SbZSe => "Sound Blaster Z SE",
+            Self::SbZx => "Sound Blaster Zx",
+            Self::SbZxR => "Sound Blaster ZxR",
+            Self::Recon3d => "Sound Blaster Recon3D",
             Self::GenericSoundBlaster => "Sound Blaster (Generic)",
         }
     }
@@ -356,11 +379,16 @@ impl CardModel {
             Self::Ae3 => "ae3",
             Self::Ae9 => "ae9",
             Self::Ae9Pe => "ae9pe",
+            Self::SbZ => "sbz",
+            Self::SbZSe => "sbzse",
+            Self::SbZx => "sbzx",
+            Self::SbZxR => "sbzxr",
+            Self::Recon3d => "recon3d",
             Self::GenericSoundBlaster => "generic",
         }
     }
 
-    /// Only AE-7 has been verified live on hardware; other `oem92.inf` models are experimental.
+    /// Only AE-7 has been verified live on hardware; all other models are experimental.
     pub const fn is_verified(self) -> bool {
         matches!(self, Self::Ae7)
     }
@@ -374,6 +402,8 @@ impl CardModel {
             Self::Ae3 => &["AE3", "AE5", "AE7"],
             Self::Ae9 => &["AE9", "AE7"],
             Self::Ae9Pe => &["AE9PE", "AE9", "AE7"],
+            Self::SbZ | Self::SbZSe | Self::SbZx | Self::SbZxR => &["SBZ", "AE7"],
+            Self::Recon3d => &["Recon3D", "AE7"],
             Self::GenericSoundBlaster => &["AE7"],
         }
     }
@@ -386,6 +416,11 @@ impl CardModel {
             "ae3" | "ae-3" => Some(Self::Ae3),
             "ae9pe" | "ae9-pe" | "ae-9pe" | "ae-9-pe" => Some(Self::Ae9Pe),
             "ae9" | "ae-9" => Some(Self::Ae9),
+            "sbz" | "z" => Some(Self::SbZ),
+            "sbzse" | "zse" | "z-se" => Some(Self::SbZSe),
+            "sbzx" | "zx" => Some(Self::SbZx),
+            "sbzxr" | "zxr" => Some(Self::SbZxR),
+            "recon3d" | "recon-3d" => Some(Self::Recon3d),
             "generic" => Some(Self::GenericSoundBlaster),
             _ => None,
         }
@@ -418,6 +453,21 @@ impl CardModel {
         if combined.contains("ae-7") {
             return Some(Self::Ae7);
         }
+        if combined.contains("sound blaster zxr") {
+            return Some(Self::SbZxR);
+        }
+        if combined.contains("sound blaster zx") {
+            return Some(Self::SbZx);
+        }
+        if combined.contains("sound blaster z se") || combined.contains("sound blaster zse") {
+            return Some(Self::SbZSe);
+        }
+        if combined.contains("sound blaster z") {
+            return Some(Self::SbZ);
+        }
+        if combined.contains("recon3d") {
+            return Some(Self::Recon3d);
+        }
         if combined.contains("sound blaster") {
             return Some(Self::GenericSoundBlaster);
         }
@@ -425,7 +475,10 @@ impl CardModel {
     }
 
     pub const fn is_ae_series(self) -> bool {
-        !matches!(self, Self::GenericSoundBlaster)
+        matches!(
+            self,
+            Self::Ae7 | Self::Ae5Plus | Self::Ae5 | Self::Ae3 | Self::Ae9 | Self::Ae9Pe
+        )
     }
 }
 
@@ -435,13 +488,183 @@ impl fmt::Display for CardModel {
     }
 }
 
+/// Speaker configuration option reported by `EnumSpeakerConfig`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakerConfigOption {
+    pub mask: u32,
+    pub label: String,
+}
+
+impl SpeakerConfigOption {
+    pub fn label_for_mask(mask: u32) -> String {
+        match mask {
+            0x9000_0000 => "Direct Stereo (2ch)".to_string(),
+            0x8000_0000 => "DSP Mode".to_string(),
+            0x0003_F03F => "5.1 Surround".to_string(),
+            0x0000_3003 => "Stereo (2.0 / 2.1)".to_string(),
+            0x1000_3003 => "Stereo (Virtual)".to_string(),
+            other => format!("0x{other:08X}"),
+        }
+    }
+}
+
+/// Extra `Device Control` (`feat=0x01000001`) toggles & read-only jack status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceControlState {
+    pub led_enabled: bool,
+    pub hp_jack_mute_speaker: bool,
+    pub hp_jack_optimize_hp: bool,
+    pub retain_hp_load: bool,
+    pub spdif_out_source: u32,
+    pub line_out_config: u32,
+    pub line_mic1_config: u32,
+    pub line_mic2_config: u32,
+    pub jack_status: u32,
+}
+
+impl Default for DeviceControlState {
+    fn default() -> Self {
+        Self {
+            led_enabled: true,
+            hp_jack_mute_speaker: false,
+            hp_jack_optimize_hp: false,
+            retain_hp_load: true,
+            spdif_out_source: 0,
+            line_out_config: 0,
+            line_mic1_config: 0,
+            line_mic2_config: 1,
+            jack_status: 0,
+        }
+    }
+}
+
+/// `Bass Management` (`feat=0x10000040`) state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BassManagementState {
+    pub enabled: bool,
+    pub crossover_hz: f32,
+    pub small_front: bool,
+    pub small_center: bool,
+    pub small_rear: bool,
+    pub small_side: bool,
+    pub subwoofer_boost: bool,
+}
+
+impl Default for BassManagementState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            crossover_hz: 80.0,
+            small_front: true,
+            small_center: true,
+            small_rear: true,
+            small_side: true,
+            subwoofer_boost: false,
+        }
+    }
+}
+
+/// Per-channel state for `Speaker Calibrator` (`feat=0x10000100`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct SpeakerCalChannel {
+    pub level_db: f32,
+    pub invert: bool,
+    pub delay_ms: f32,
+}
+
+/// 8-channel `Speaker Calibrator` (`feat=0x10000100`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SpeakerCalibratorState {
+    pub center_eq_enabled: bool,
+    pub channels: [SpeakerCalChannel; 8],
+}
+
+/// SPDIF hardware encoders (`DTS Interactive` + `Dolby Digital Live`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct EncoderState {
+    pub dts_enabled: bool,
+    pub dts_neo_pc_enabled: bool,
+    pub dts_neo_pc_mode: u32,
+    pub dts_neo_pc_level_db: f32,
+    pub ddl_enabled: bool,
+}
+
+/// `Direct Monitor Control` (`feat=0x01000005`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DirectMonitorState {
+    pub line_in1: bool,
+    pub mic1: bool,
+    pub fp_mic1: bool,
+    pub fp_aux1: bool,
+    pub line_in2: bool,
+    pub mic2: bool,
+}
+
+/// `CrystalVoice` (`VIP`) capture DSP state (`0x20000001..0x20000040` + master).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrystalVoiceState {
+    pub master_enabled: bool,
+    pub nr_enabled: bool,
+    pub nr_strength: f32,
+    pub aec_enabled: bool,
+    pub aec_delay_ms: f32,
+    pub aec_auto_delay: bool,
+    pub mic_svm_enabled: bool,
+    pub mic_svm_strength: f32,
+    pub voice_fx_enabled: bool,
+    pub formant1_hz: f32,
+    pub formant2_hz: f32,
+    pub formant3_hz: f32,
+    pub pitch_mod: f32,
+    pub envelope_mod: f32,
+    pub pitch_var: f32,
+    pub quiver_depth: f32,
+    pub contour_depth: f32,
+    pub mic_eq_enabled: bool,
+    pub mic_eq_bands_db: [f32; 8],
+}
+
+impl Default for CrystalVoiceState {
+    fn default() -> Self {
+        Self {
+            master_enabled: false,
+            nr_enabled: false,
+            nr_strength: 0.5,
+            aec_enabled: false,
+            aec_delay_ms: 0.73,
+            aec_auto_delay: false,
+            mic_svm_enabled: false,
+            mic_svm_strength: 0.74,
+            voice_fx_enabled: false,
+            formant1_hz: 400.0,
+            formant2_hz: 1400.0,
+            formant3_hz: 2000.0,
+            pitch_mod: 1.0,
+            envelope_mod: 1.0,
+            pitch_var: 1.0,
+            quiver_depth: 0.0,
+            contour_depth: 0.0,
+            mic_eq_enabled: false,
+            mic_eq_bands_db: [0.0; 8],
+        }
+    }
+}
+
 /// Runtime capabilities probed dynamically from `ISoundCore` (`EnumFeatures` / `EnumParams`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceCapabilities {
     pub has_direct_mode: bool,
+    pub has_speaker_config: bool,
     pub has_output_select: bool,
     pub has_hp_gain: bool,
     pub has_dac_filter: bool,
+    pub has_led_control: bool,
+    pub has_hp_jack_mute: bool,
+    pub has_hp_jack_optimize: bool,
+    pub has_retain_hp_load: bool,
+    pub has_spdif_out_source: bool,
+    pub has_line_configs: bool,
+    pub has_jack_status: bool,
     pub has_sbx_master: bool,
     pub has_scout: bool,
     pub has_surround: bool,
@@ -450,15 +673,34 @@ pub struct DeviceCapabilities {
     pub has_svm: bool,
     pub has_dialog_plus: bool,
     pub has_eq: bool,
+    pub has_bass_mgmt: bool,
+    pub has_speaker_cal: bool,
+    pub has_dts_encoder: bool,
+    pub has_ddl_encoder: bool,
+    pub has_direct_monitor: bool,
+    pub has_vip_master: bool,
+    pub has_vip_nr: bool,
+    pub has_vip_aec: bool,
+    pub has_vip_mic_svm: bool,
+    pub has_vip_voice_fx: bool,
+    pub has_vip_mic_eq: bool,
 }
 
 impl DeviceCapabilities {
     pub const fn all() -> Self {
         Self {
             has_direct_mode: true,
+            has_speaker_config: true,
             has_output_select: true,
             has_hp_gain: true,
             has_dac_filter: true,
+            has_led_control: true,
+            has_hp_jack_mute: true,
+            has_hp_jack_optimize: true,
+            has_retain_hp_load: true,
+            has_spdif_out_source: true,
+            has_line_configs: true,
+            has_jack_status: true,
             has_sbx_master: true,
             has_scout: true,
             has_surround: true,
@@ -467,15 +709,34 @@ impl DeviceCapabilities {
             has_svm: true,
             has_dialog_plus: true,
             has_eq: true,
+            has_bass_mgmt: true,
+            has_speaker_cal: true,
+            has_dts_encoder: true,
+            has_ddl_encoder: true,
+            has_direct_monitor: true,
+            has_vip_master: true,
+            has_vip_nr: true,
+            has_vip_aec: true,
+            has_vip_mic_svm: true,
+            has_vip_voice_fx: true,
+            has_vip_mic_eq: true,
         }
     }
 
     pub const fn none() -> Self {
         Self {
             has_direct_mode: false,
+            has_speaker_config: false,
             has_output_select: false,
             has_hp_gain: false,
             has_dac_filter: false,
+            has_led_control: false,
+            has_hp_jack_mute: false,
+            has_hp_jack_optimize: false,
+            has_retain_hp_load: false,
+            has_spdif_out_source: false,
+            has_line_configs: false,
+            has_jack_status: false,
             has_sbx_master: false,
             has_scout: false,
             has_surround: false,
@@ -484,6 +745,17 @@ impl DeviceCapabilities {
             has_svm: false,
             has_dialog_plus: false,
             has_eq: false,
+            has_bass_mgmt: false,
+            has_speaker_cal: false,
+            has_dts_encoder: false,
+            has_ddl_encoder: false,
+            has_direct_monitor: false,
+            has_vip_master: false,
+            has_vip_nr: false,
+            has_vip_aec: false,
+            has_vip_mic_svm: false,
+            has_vip_voice_fx: false,
+            has_vip_mic_eq: false,
         }
     }
 
@@ -494,6 +766,26 @@ impl DeviceCapabilities {
             || self.has_bass
             || self.has_svm
             || self.has_dialog_plus
+    }
+
+    pub const fn has_any_device_ctrl(self) -> bool {
+        self.has_led_control
+            || self.has_hp_jack_mute
+            || self.has_hp_jack_optimize
+            || self.has_retain_hp_load
+            || self.has_spdif_out_source
+            || self.has_line_configs
+            || self.has_jack_status
+    }
+
+    pub const fn has_any_recording(self) -> bool {
+        self.has_direct_monitor
+            || self.has_vip_master
+            || self.has_vip_nr
+            || self.has_vip_aec
+            || self.has_vip_mic_svm
+            || self.has_vip_voice_fx
+            || self.has_vip_mic_eq
     }
 }
 
@@ -539,6 +831,22 @@ pub struct Ae7State {
     pub dac_filter: DacFilter,
     pub sbx: SbxSettings,
     pub eq: EqState,
+    #[serde(default)]
+    pub speaker_config_mask: u32,
+    #[serde(default)]
+    pub speaker_configs: Vec<SpeakerConfigOption>,
+    #[serde(default)]
+    pub device_ctrl: DeviceControlState,
+    #[serde(default)]
+    pub bass_mgmt: BassManagementState,
+    #[serde(default)]
+    pub speaker_cal: SpeakerCalibratorState,
+    #[serde(default)]
+    pub encoders: EncoderState,
+    #[serde(default)]
+    pub direct_monitor: DirectMonitorState,
+    #[serde(default)]
+    pub crystal_voice: CrystalVoiceState,
     pub warnings: Vec<String>,
 }
 
@@ -563,6 +871,35 @@ impl Default for Ae7State {
             dac_filter: DacFilter::FastRollOff,
             sbx: SbxSettings::default(),
             eq: EqState::default(),
+            speaker_config_mask: 0x9000_0000,
+            speaker_configs: vec![
+                SpeakerConfigOption {
+                    mask: 0x0003_F03F,
+                    label: SpeakerConfigOption::label_for_mask(0x0003_F03F),
+                },
+                SpeakerConfigOption {
+                    mask: 0x0000_3003,
+                    label: SpeakerConfigOption::label_for_mask(0x0000_3003),
+                },
+                SpeakerConfigOption {
+                    mask: 0x1000_3003,
+                    label: SpeakerConfigOption::label_for_mask(0x1000_3003),
+                },
+                SpeakerConfigOption {
+                    mask: 0x8000_0000,
+                    label: SpeakerConfigOption::label_for_mask(0x8000_0000),
+                },
+                SpeakerConfigOption {
+                    mask: 0x9000_0000,
+                    label: SpeakerConfigOption::label_for_mask(0x9000_0000),
+                },
+            ],
+            device_ctrl: DeviceControlState::default(),
+            bass_mgmt: BassManagementState::default(),
+            speaker_cal: SpeakerCalibratorState::default(),
+            encoders: EncoderState::default(),
+            direct_monitor: DirectMonitorState::default(),
+            crystal_voice: CrystalVoiceState::default(),
             warnings: Vec::new(),
         }
     }

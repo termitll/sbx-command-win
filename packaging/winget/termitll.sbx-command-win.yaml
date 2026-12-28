@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: termitll.sbx-command-win
+PackageVersion: 0.2.0
+PackageLocale: en-US
+Publisher: termitll
+PublisherUrl: https://github.com/termitll
+PackageName: sbx-command-win
+PackageUrl: https://github.com/termitll/sbx-command-win
+License: MIT OR Apache-2.0
+ShortDescription: Lightweight pure-Rust Windows 11 control center for Creative Sound Blaster AE-series cards.
+Tags:
+  - audio
+  - creative
+  - sound-blaster
+  - ae-7
+  - rust
+  - equalizer
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    InstallerUrl: https://github.com/termitll/sbx-command-win/releases/download/v0.2.0/sbx-command-win-v0.2.0-win64-setup.exe
+    InstallerSha256: 9A74DE1FB127A5D1CC95B4D8AD6D9F1E6CD0D980945E8947BA5129A7FEED1C1B
+ManifestType: singleton
+ManifestVersion: 1.6.0

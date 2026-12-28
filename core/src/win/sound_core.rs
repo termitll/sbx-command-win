@@ -20,14 +20,20 @@ use windows_core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCW
 
 use crate::backend::{BackendError, BackendResult};
 use crate::keys::com::CTX_HDC64_DRIVERSTORE_GLOB_HINT;
-use crate::model::{DeviceCapabilities, EqState, SbxSettings};
+use crate::model::{
+    BassManagementState, CrystalVoiceState, DeviceCapabilities, DeviceControlState,
+    DirectMonitorState, EncoderState, EqState, SbxSettings, SpeakerCalibratorState,
+    SpeakerConfigOption,
+};
 use crate::win::sound_core_abi::{
     CLSID_CT_HDA_MGR, CONTEXT_CURRENT, HARDWARE_INFO_ENDPOINT_ID, ICallback_Vtbl,
     IEventNotify_Vtbl, IID_ICALLBACK, IID_IEVENT_NOTIFY, IID_ISOUND_CORE, ISoundCore_Vtbl,
     PARAM_TYPE_VAR_SIZE, StContextInfo, StEventInfo, StFeatureInfo, StHardwareInfo, StParam,
     StParamData, StParamInfo, StParamValue, cstr_buf_to_string, event_mask, feature,
-    param_crystalizer, param_data_type, param_dialog_plus, param_eq, param_malcolm, param_master,
-    param_processing, param_smart_vol, param_surround, param_xbass,
+    param_bass_mgmt, param_crystalizer, param_data_type, param_ddl, param_dialog_plus,
+    param_direct_monitor, param_dts, param_eq, param_malcolm, param_master, param_processing,
+    param_smart_vol, param_speaker_cal, param_surround, param_vip_aec, param_vip_mic_eq,
+    param_vip_mic_svm, param_vip_nr, param_voice_fx, param_xbass,
 };
 
 type DllGetClassObjectFn =
@@ -532,25 +538,45 @@ impl SoundCoreClient {
         let svm_params = param_ids(feature::SMART_VOLUME);
         let dialog_params = param_ids(feature::DIALOG_PLUS);
         let eq_params = param_ids(feature::GRAPHIC_EQ);
+        let bass_mgmt_params = param_ids(feature::BASS_MANAGEMENT);
+        let cal_params = param_ids(feature::SPEAKER_CALIBRATOR);
+        let dts_params = param_ids(feature::DTS_INTERACTIVE);
+        let ddl_params = param_ids(feature::DDLIVE);
+        let dm_params = param_ids(feature::DIRECT_MONITOR_CONTROL);
+        let nr_params = param_ids(feature::VIP_NR);
+        let aec_params = param_ids(feature::VIP_AEC);
+        let mic_svm_params = param_ids(feature::VIP_MIC_SVM);
+        let vfx_params = param_ids(feature::VIP_VOICE_FX);
+        let mic_eq_params = param_ids(feature::VIP_MIC_EQ);
 
-        let has_direct_mode = if proc_params.contains(&param_processing::SPEAKER_CONFIG) {
-            let cfgs = self.enum_u32_items(
+        let spk_cfgs = if proc_params.contains(&param_processing::SPEAKER_CONFIG) {
+            self.enum_u32_items(
                 ctx,
                 feature::PROCESSING_CONTROL,
                 param_processing::ENUM_SPEAKER_CONFIG,
                 param_data_type::ENUM_SPEAKER_CONFIG_DATA,
-            );
-            cfgs.iter()
-                .any(|&(_, mask)| mask == param_processing::SPEAKER_CFG_DIRECT_STEREO)
+            )
         } else {
-            false
+            Vec::new()
         };
+        let has_direct_mode = spk_cfgs
+            .iter()
+            .any(|&(_, mask)| mask == param_processing::SPEAKER_CFG_DIRECT_STEREO);
+        let has_speaker_config = !spk_cfgs.is_empty();
 
         DeviceCapabilities {
             has_direct_mode,
+            has_speaker_config,
             has_output_select: dev_params.contains(&param_malcolm::MULTIPLEX_OUTPUT),
             has_hp_gain: dev_params.contains(&param_malcolm::HEADPHONE_LOAD_SELECT),
             has_dac_filter: dev_params.contains(&param_malcolm::DAC_FILTER_TYPE_SELECT),
+            has_led_control: dev_params.contains(&param_malcolm::INTERNAL_LED_CONTROL),
+            has_hp_jack_mute: dev_params.contains(&param_malcolm::HP_JACK_MUTE_SPEAKER),
+            has_hp_jack_optimize: dev_params.contains(&param_malcolm::HP_JACK_OPTIMIZE_HP),
+            has_retain_hp_load: dev_params.contains(&param_malcolm::RETAIN_HEADPHONE_LOAD_SETTING),
+            has_spdif_out_source: dev_params.contains(&param_malcolm::SPDIF_OUT_SOURCE_SELECT),
+            has_line_configs: dev_params.contains(&param_malcolm::LINE_OUT_CONFIG),
+            has_jack_status: dev_params.contains(&param_malcolm::JACK_STATUS),
             has_sbx_master: master_params.contains(&param_master::THX_MASTER_ON_OFF),
             has_scout: master_params.contains(&param_master::SCOUT_MODE_ON_OFF),
             has_surround: surround_params.contains(&param_surround::ENABLE),
@@ -560,7 +586,434 @@ impl SoundCoreClient {
             has_dialog_plus: dialog_params.contains(&param_dialog_plus::ENABLE),
             has_eq: eq_params.contains(&param_eq::ENABLE)
                 && eq_params.contains(&param_eq::BAND0_GAIN),
+            has_bass_mgmt: bass_mgmt_params.contains(&param_bass_mgmt::ENABLE),
+            has_speaker_cal: cal_params.contains(&param_speaker_cal::LEVEL_BASE),
+            has_dts_encoder: dts_params.contains(&param_dts::ENABLE),
+            has_ddl_encoder: ddl_params.contains(&param_ddl::ENABLE),
+            has_direct_monitor: dm_params.contains(&param_direct_monitor::LINE_IN1)
+                || dm_params.contains(&param_direct_monitor::MIC1),
+            has_vip_master: master_params.contains(&param_master::VIP_MASTER_ON_OFF),
+            has_vip_nr: nr_params.contains(&param_vip_nr::ENABLE),
+            has_vip_aec: aec_params.contains(&param_vip_aec::ENABLE),
+            has_vip_mic_svm: mic_svm_params.contains(&param_vip_mic_svm::ENABLE),
+            has_vip_voice_fx: vfx_params.contains(&param_voice_fx::ENABLE),
+            has_vip_mic_eq: mic_eq_params.contains(&param_vip_mic_eq::ENABLE)
+                && mic_eq_params.contains(&param_vip_mic_eq::BAND0_LEVEL),
         }
+    }
+
+    pub fn read_speaker_configs(&self) -> (u32, Vec<SpeakerConfigOption>) {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let current = self
+            .get_param_value(ctx, feature::PROCESSING_CONTROL, param_processing::SPEAKER_CONFIG)
+            .map(StParamValue::as_u32)
+            .unwrap_or(0);
+        let items = self
+            .enum_u32_items(
+                ctx,
+                feature::PROCESSING_CONTROL,
+                param_processing::ENUM_SPEAKER_CONFIG,
+                param_data_type::ENUM_SPEAKER_CONFIG_DATA,
+            )
+            .into_iter()
+            .map(|(_, mask)| SpeakerConfigOption {
+                mask,
+                label: SpeakerConfigOption::label_for_mask(mask),
+            })
+            .collect();
+        (current, items)
+    }
+
+    pub fn read_device_ctrl(&self, caps: &DeviceCapabilities) -> DeviceControlState {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let mut st = DeviceControlState::default();
+        if caps.has_led_control
+            && let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::INTERNAL_LED_CONTROL)
+        {
+            st.led_enabled = v.as_bool();
+        }
+        if caps.has_hp_jack_mute
+            && let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::HP_JACK_MUTE_SPEAKER)
+        {
+            st.hp_jack_mute_speaker = v.as_bool();
+        }
+        if caps.has_hp_jack_optimize
+            && let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::HP_JACK_OPTIMIZE_HP)
+        {
+            st.hp_jack_optimize_hp = v.as_bool();
+        }
+        if caps.has_retain_hp_load
+            && let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::RETAIN_HEADPHONE_LOAD_SETTING)
+        {
+            st.retain_hp_load = v.as_bool();
+        }
+        if caps.has_spdif_out_source
+            && let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::SPDIF_OUT_SOURCE_SELECT)
+        {
+            st.spdif_out_source = v.as_u32();
+        }
+        if caps.has_line_configs {
+            if let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::LINE_OUT_CONFIG) {
+                st.line_out_config = v.as_u32();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::LINE_MIC1_CONFIG) {
+                st.line_mic1_config = v.as_u32();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::LINE_MIC2_CONFIG) {
+                st.line_mic2_config = v.as_u32();
+            }
+        }
+        if caps.has_jack_status
+            && let Ok(v) = self.get_param_value(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::JACK_STATUS)
+        {
+            st.jack_status = v.as_u32();
+        }
+        st
+    }
+
+    pub fn apply_device_ctrl_delta(
+        &self,
+        prev: &DeviceControlState,
+        next: &DeviceControlState,
+        caps: &DeviceCapabilities,
+    ) -> BackendResult<()> {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        if caps.has_led_control && prev.led_enabled != next.led_enabled {
+            self.set_param_bool_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::INTERNAL_LED_CONTROL, next.led_enabled)?;
+        }
+        if caps.has_hp_jack_mute && prev.hp_jack_mute_speaker != next.hp_jack_mute_speaker {
+            self.set_param_bool_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::HP_JACK_MUTE_SPEAKER, next.hp_jack_mute_speaker)?;
+        }
+        if caps.has_hp_jack_optimize && prev.hp_jack_optimize_hp != next.hp_jack_optimize_hp {
+            self.set_param_bool_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::HP_JACK_OPTIMIZE_HP, next.hp_jack_optimize_hp)?;
+        }
+        if caps.has_retain_hp_load && prev.retain_hp_load != next.retain_hp_load {
+            self.set_param_bool_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::RETAIN_HEADPHONE_LOAD_SETTING, next.retain_hp_load)?;
+        }
+        if caps.has_spdif_out_source && prev.spdif_out_source != next.spdif_out_source {
+            self.set_param_u32_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::SPDIF_OUT_SOURCE_SELECT, next.spdif_out_source.min(1))?;
+        }
+        if caps.has_line_configs {
+            if prev.line_out_config != next.line_out_config {
+                self.set_param_u32_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::LINE_OUT_CONFIG, next.line_out_config.min(2))?;
+            }
+            if prev.line_mic1_config != next.line_mic1_config {
+                self.set_param_u32_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::LINE_MIC1_CONFIG, next.line_mic1_config.min(1))?;
+            }
+            if prev.line_mic2_config != next.line_mic2_config {
+                self.set_param_u32_in_ctx(ctx, feature::MALCOLM_DEVICE_CONTROL, param_malcolm::LINE_MIC2_CONFIG, next.line_mic2_config.min(1))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_bass_mgmt(&self) -> BassManagementState {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let mut st = BassManagementState::default();
+        if let Ok(v) = self.get_param_value(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::ENABLE) {
+            st.enabled = v.as_bool();
+        }
+        if let Ok(v) = self.get_param_value(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::CROSSOVER_HZ) {
+            st.crossover_hz = finite_clamp(v.as_f32(), 10.0, 1000.0, 80.0);
+        }
+        if let Ok(v) = self.get_param_value(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_FRONT) {
+            st.small_front = v.as_bool();
+        }
+        if let Ok(v) = self.get_param_value(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_CENTER) {
+            st.small_center = v.as_bool();
+        }
+        if let Ok(v) = self.get_param_value(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_REAR) {
+            st.small_rear = v.as_bool();
+        }
+        if let Ok(v) = self.get_param_value(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_SIDE) {
+            st.small_side = v.as_bool();
+        }
+        if let Ok(v) = self.get_param_value(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SUBWOOFER_BOOST) {
+            st.subwoofer_boost = v.as_bool();
+        }
+        st
+    }
+
+    pub fn apply_bass_mgmt(&self, next: &BassManagementState) -> BackendResult<()> {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        self.set_param_bool_in_ctx(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::ENABLE, next.enabled)?;
+        self.set_param_float_in_ctx(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::CROSSOVER_HZ, next.crossover_hz)?;
+        self.set_param_bool_in_ctx(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_FRONT, next.small_front)?;
+        self.set_param_bool_in_ctx(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_CENTER, next.small_center)?;
+        self.set_param_bool_in_ctx(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_REAR, next.small_rear)?;
+        self.set_param_bool_in_ctx(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SMALL_SIDE, next.small_side)?;
+        self.set_param_bool_in_ctx(ctx, feature::BASS_MANAGEMENT, param_bass_mgmt::SUBWOOFER_BOOST, next.subwoofer_boost)?;
+        Ok(())
+    }
+
+    pub fn read_speaker_cal(&self) -> SpeakerCalibratorState {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let mut st = SpeakerCalibratorState::default();
+        if let Ok(v) = self.get_param_value(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::CENTER_EQ_ENABLE) {
+            st.center_eq_enabled = v.as_bool();
+        }
+        for i in 0..8u32 {
+            if let Ok(v) = self.get_param_value(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::LEVEL_BASE + i) {
+                st.channels[i as usize].level_db = finite_clamp(v.as_f32(), -20.0, 20.0, 0.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::INVERT_BASE + i) {
+                st.channels[i as usize].invert = v.as_bool();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::DELAY_BASE + i) {
+                st.channels[i as usize].delay_ms = finite_clamp(v.as_f32() * 1000.0, 0.0, 15.0, 0.0);
+            }
+        }
+        st
+    }
+
+    pub fn apply_speaker_cal(&self, next: &SpeakerCalibratorState) -> BackendResult<()> {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        self.set_param_bool_in_ctx(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::CENTER_EQ_ENABLE, next.center_eq_enabled)?;
+        for (i, ch) in next.channels.iter().enumerate() {
+            let idx = i as u32;
+            self.set_param_float_in_ctx(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::LEVEL_BASE + idx, ch.level_db.clamp(-20.0, 20.0))?;
+            self.set_param_bool_in_ctx(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::INVERT_BASE + idx, ch.invert)?;
+            let delay_sec = ch.delay_ms.clamp(0.0, 15.0) / 1000.0;
+            self.set_param_float_in_ctx(ctx, feature::SPEAKER_CALIBRATOR, param_speaker_cal::DELAY_BASE + idx, delay_sec)?;
+        }
+        Ok(())
+    }
+
+    pub fn read_encoders(&self, caps: &DeviceCapabilities) -> EncoderState {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let mut st = EncoderState::default();
+        if caps.has_dts_encoder {
+            if let Ok(v) = self.get_param_value(ctx, feature::DTS_INTERACTIVE, param_dts::ENABLE) {
+                st.dts_enabled = v.as_bool();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::DTS_INTERACTIVE, param_dts::NEO_PC_ENABLE) {
+                st.dts_neo_pc_enabled = v.as_bool();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::DTS_INTERACTIVE, param_dts::NEO_PC_MODE) {
+                st.dts_neo_pc_mode = v.as_u32().min(1);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::DTS_INTERACTIVE, param_dts::NEO_PC_LEVEL) {
+                st.dts_neo_pc_level_db = finite_clamp(v.as_f32(), -63.0, 0.0, 0.0);
+            }
+        }
+        if caps.has_ddl_encoder
+            && let Ok(v) = self.get_param_value(ctx, feature::DDLIVE, param_ddl::ENABLE)
+        {
+            st.ddl_enabled = v.as_bool();
+        }
+        st
+    }
+
+    pub fn apply_encoders_delta(
+        &self,
+        prev: &EncoderState,
+        next: &EncoderState,
+        caps: &DeviceCapabilities,
+    ) -> BackendResult<()> {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        if caps.has_dts_encoder {
+            if prev.dts_enabled != next.dts_enabled {
+                self.set_param_bool_in_ctx(ctx, feature::DTS_INTERACTIVE, param_dts::ENABLE, next.dts_enabled)?;
+            }
+            if prev.dts_neo_pc_enabled != next.dts_neo_pc_enabled {
+                self.set_param_bool_in_ctx(ctx, feature::DTS_INTERACTIVE, param_dts::NEO_PC_ENABLE, next.dts_neo_pc_enabled)?;
+            }
+            if prev.dts_neo_pc_mode != next.dts_neo_pc_mode {
+                self.set_param_u32_in_ctx(ctx, feature::DTS_INTERACTIVE, param_dts::NEO_PC_MODE, next.dts_neo_pc_mode.min(1))?;
+            }
+            if (prev.dts_neo_pc_level_db - next.dts_neo_pc_level_db).abs() > 1e-4 {
+                self.set_param_float_in_ctx(ctx, feature::DTS_INTERACTIVE, param_dts::NEO_PC_LEVEL, next.dts_neo_pc_level_db.clamp(-63.0, 0.0))?;
+            }
+        }
+        if caps.has_ddl_encoder && prev.ddl_enabled != next.ddl_enabled {
+            self.set_param_bool_in_ctx(ctx, feature::DDLIVE, param_ddl::ENABLE, next.ddl_enabled)?;
+        }
+        Ok(())
+    }
+
+    pub fn read_direct_monitor(&self) -> DirectMonitorState {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let read_b = |pid: u32| {
+            self.get_param_value(ctx, feature::DIRECT_MONITOR_CONTROL, pid)
+                .map(|v| v.as_u32() != 0)
+                .unwrap_or(false)
+        };
+        DirectMonitorState {
+            line_in1: read_b(param_direct_monitor::LINE_IN1),
+            mic1: read_b(param_direct_monitor::MIC1),
+            fp_mic1: read_b(param_direct_monitor::FP_MIC1),
+            fp_aux1: read_b(param_direct_monitor::FP_AUX1),
+            line_in2: read_b(param_direct_monitor::LINE_IN2),
+            mic2: read_b(param_direct_monitor::MIC2),
+        }
+    }
+
+    pub fn apply_direct_monitor(&self, next: &DirectMonitorState) -> BackendResult<()> {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        self.set_param_u32_in_ctx(ctx, feature::DIRECT_MONITOR_CONTROL, param_direct_monitor::LINE_IN1, u32::from(next.line_in1))?;
+        self.set_param_u32_in_ctx(ctx, feature::DIRECT_MONITOR_CONTROL, param_direct_monitor::MIC1, u32::from(next.mic1))?;
+        self.set_param_u32_in_ctx(ctx, feature::DIRECT_MONITOR_CONTROL, param_direct_monitor::FP_MIC1, u32::from(next.fp_mic1))?;
+        self.set_param_u32_in_ctx(ctx, feature::DIRECT_MONITOR_CONTROL, param_direct_monitor::FP_AUX1, u32::from(next.fp_aux1))?;
+        self.set_param_u32_in_ctx(ctx, feature::DIRECT_MONITOR_CONTROL, param_direct_monitor::LINE_IN2, u32::from(next.line_in2))?;
+        self.set_param_u32_in_ctx(ctx, feature::DIRECT_MONITOR_CONTROL, param_direct_monitor::MIC2, u32::from(next.mic2))?;
+        Ok(())
+    }
+
+    pub fn read_crystal_voice(&self, caps: &DeviceCapabilities) -> CrystalVoiceState {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let mut st = CrystalVoiceState::default();
+        if caps.has_vip_master
+            && let Ok(v) = self.get_param_value(ctx, feature::EFX_MASTER_CONTROL, param_master::VIP_MASTER_ON_OFF)
+        {
+            st.master_enabled = v.as_bool();
+        }
+        if caps.has_vip_nr {
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_NR, param_vip_nr::ENABLE) {
+                st.nr_enabled = v.as_bool();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_NR, param_vip_nr::STRENGTH) {
+                st.nr_strength = finite_clamp(v.as_f32(), 0.0, 1.0, 0.5);
+            }
+        }
+        if caps.has_vip_aec {
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_AEC, param_vip_aec::ENABLE) {
+                st.aec_enabled = v.as_bool();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_AEC, param_vip_aec::DELAY_MS) {
+                st.aec_delay_ms = finite_clamp(v.as_f32(), 0.0, 11.66, 0.73);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_AEC, param_vip_aec::AUTO_DELAY) {
+                st.aec_auto_delay = v.as_bool();
+            }
+        }
+        if caps.has_vip_mic_svm {
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_MIC_SVM, param_vip_mic_svm::ENABLE) {
+                st.mic_svm_enabled = v.as_bool();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_MIC_SVM, param_vip_mic_svm::STRENGTH) {
+                st.mic_svm_strength = finite_clamp(v.as_f32(), 0.0, 1.0, 0.74);
+            }
+        }
+        if caps.has_vip_voice_fx {
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::ENABLE) {
+                st.voice_fx_enabled = v.as_bool();
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::FORMANT1_HZ) {
+                st.formant1_hz = finite_clamp(v.as_f32(), 200.0, 800.0, 400.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::FORMANT2_HZ) {
+                st.formant2_hz = finite_clamp(v.as_f32(), 800.0, 1800.0, 1400.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::FORMANT3_HZ) {
+                st.formant3_hz = finite_clamp(v.as_f32(), 1600.0, 2750.0, 2000.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::PITCH_MOD) {
+                st.pitch_mod = finite_clamp(v.as_f32(), 0.25, 4.0, 1.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::ENVELOPE_MOD) {
+                st.envelope_mod = finite_clamp(v.as_f32(), 0.4, 2.0, 1.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::PITCH_VAR) {
+                st.pitch_var = finite_clamp(v.as_f32(), -1.0, 5.0, 1.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::QUIVER_DEPTH) {
+                st.quiver_depth = finite_clamp(v.as_f32(), 0.0, 0.2, 0.0);
+            }
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_VOICE_FX, param_voice_fx::CONTOUR_DEPTH) {
+                st.contour_depth = finite_clamp(v.as_f32(), 0.0, 0.4, 0.0);
+            }
+        }
+        if caps.has_vip_mic_eq {
+            if let Ok(v) = self.get_param_value(ctx, feature::VIP_MIC_EQ, param_vip_mic_eq::ENABLE) {
+                st.mic_eq_enabled = v.as_bool();
+            }
+            for (i, slot) in st.mic_eq_bands_db.iter_mut().enumerate() {
+                if let Ok(v) = self.get_param_value(ctx, feature::VIP_MIC_EQ, param_vip_mic_eq::BAND0_LEVEL + i as u32) {
+                    *slot = finite_clamp(v.as_f32(), -12.0, 12.0, 0.0);
+                }
+            }
+        }
+        st
+    }
+
+    pub fn apply_crystal_voice_delta(
+        &self,
+        prev: &CrystalVoiceState,
+        next: &CrystalVoiceState,
+        caps: &DeviceCapabilities,
+    ) -> BackendResult<()> {
+        let ctx = self.get_context().unwrap_or(CONTEXT_CURRENT);
+        let f_ch = |a: f32, b: f32| (a - b).abs() > 1e-4;
+        if caps.has_vip_nr {
+            if prev.nr_enabled != next.nr_enabled {
+                self.set_param_bool_in_ctx(ctx, feature::VIP_NR, param_vip_nr::ENABLE, next.nr_enabled)?;
+            }
+            if f_ch(prev.nr_strength, next.nr_strength) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_NR, param_vip_nr::STRENGTH, next.nr_strength)?;
+            }
+        }
+        if caps.has_vip_aec {
+            if prev.aec_enabled != next.aec_enabled {
+                self.set_param_bool_in_ctx(ctx, feature::VIP_AEC, param_vip_aec::ENABLE, next.aec_enabled)?;
+            }
+            if f_ch(prev.aec_delay_ms, next.aec_delay_ms) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_AEC, param_vip_aec::DELAY_MS, next.aec_delay_ms)?;
+            }
+            if prev.aec_auto_delay != next.aec_auto_delay {
+                self.set_param_bool_in_ctx(ctx, feature::VIP_AEC, param_vip_aec::AUTO_DELAY, next.aec_auto_delay)?;
+            }
+        }
+        if caps.has_vip_mic_svm {
+            if prev.mic_svm_enabled != next.mic_svm_enabled {
+                self.set_param_bool_in_ctx(ctx, feature::VIP_MIC_SVM, param_vip_mic_svm::ENABLE, next.mic_svm_enabled)?;
+            }
+            if f_ch(prev.mic_svm_strength, next.mic_svm_strength) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_MIC_SVM, param_vip_mic_svm::STRENGTH, next.mic_svm_strength)?;
+            }
+        }
+        if caps.has_vip_voice_fx {
+            if prev.voice_fx_enabled != next.voice_fx_enabled {
+                self.set_param_bool_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::ENABLE, next.voice_fx_enabled)?;
+            }
+            if f_ch(prev.formant1_hz, next.formant1_hz) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::FORMANT1_HZ, next.formant1_hz)?;
+            }
+            if f_ch(prev.formant2_hz, next.formant2_hz) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::FORMANT2_HZ, next.formant2_hz)?;
+            }
+            if f_ch(prev.formant3_hz, next.formant3_hz) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::FORMANT3_HZ, next.formant3_hz)?;
+            }
+            if f_ch(prev.pitch_mod, next.pitch_mod) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::PITCH_MOD, next.pitch_mod)?;
+            }
+            if f_ch(prev.envelope_mod, next.envelope_mod) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::ENVELOPE_MOD, next.envelope_mod)?;
+            }
+            if f_ch(prev.pitch_var, next.pitch_var) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::PITCH_VAR, next.pitch_var)?;
+            }
+            if f_ch(prev.quiver_depth, next.quiver_depth) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::QUIVER_DEPTH, next.quiver_depth)?;
+            }
+            if f_ch(prev.contour_depth, next.contour_depth) {
+                self.set_param_float_in_ctx(ctx, feature::VIP_VOICE_FX, param_voice_fx::CONTOUR_DEPTH, next.contour_depth)?;
+            }
+        }
+        if caps.has_vip_mic_eq {
+            if prev.mic_eq_enabled != next.mic_eq_enabled {
+                self.set_param_bool_in_ctx(ctx, feature::VIP_MIC_EQ, param_vip_mic_eq::ENABLE, next.mic_eq_enabled)?;
+            }
+            for i in 0..8 {
+                if f_ch(prev.mic_eq_bands_db[i], next.mic_eq_bands_db[i]) {
+                    self.set_param_float_in_ctx(ctx, feature::VIP_MIC_EQ, param_vip_mic_eq::BAND0_LEVEL + i as u32, next.mic_eq_bands_db[i])?;
+                }
+            }
+        }
+        if caps.has_vip_master && prev.master_enabled != next.master_enabled {
+            self.set_param_bool_in_ctx(ctx, feature::EFX_MASTER_CONTROL, param_master::VIP_MASTER_ON_OFF, next.master_enabled)?;
+        }
+        Ok(())
     }
 
     pub fn apply_sbx_settings(&self, sbx: &SbxSettings, caps: &DeviceCapabilities) -> BackendResult<()> {

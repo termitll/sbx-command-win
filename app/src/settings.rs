@@ -1,6 +1,7 @@
 //! Persistent application settings (`%AppData%\sbx-command-win\settings.json`),
 //! theme preference (`System` / `Dark` / `Light`), and 13-language locale detection.
 
+use sbx_win_core::{DirectModeState, OutputMode};
 use sbx_win_profiles::{atomic_write, read_json_bounded};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
@@ -201,6 +202,56 @@ impl<'de> Deserialize<'de> for LangPreference {
     }
 }
 
+/// User-configurable global hotkey combinations (`"Ctrl+Alt+D"` etc.; empty string disables).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyBindings {
+    #[serde(default = "default_hk_direct")]
+    pub direct: String,
+    #[serde(default = "default_hk_output")]
+    pub output: String,
+    #[serde(default = "default_hk_scout")]
+    pub scout: String,
+    #[serde(default = "default_hk_mute")]
+    pub mute: String,
+    #[serde(default = "default_hk_profile")]
+    pub profile: String,
+    #[serde(default = "default_hk_window")]
+    pub window: String,
+}
+
+fn default_hk_direct() -> String { "Ctrl+Alt+D".to_string() }
+fn default_hk_output() -> String { "Ctrl+Alt+O".to_string() }
+fn default_hk_scout() -> String { "Ctrl+Alt+S".to_string() }
+fn default_hk_mute() -> String { "Ctrl+Alt+M".to_string() }
+fn default_hk_profile() -> String { "Ctrl+Alt+P".to_string() }
+fn default_hk_window() -> String { "Ctrl+Alt+W".to_string() }
+
+impl Default for HotkeyBindings {
+    fn default() -> Self {
+        Self {
+            direct: default_hk_direct(),
+            output: default_hk_output(),
+            scout: default_hk_scout(),
+            mute: default_hk_mute(),
+            profile: default_hk_profile(),
+            window: default_hk_window(),
+        }
+    }
+}
+
+/// Per-application auto-profile rule matched against the foreground `.exe` filename.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppProfileRule {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub exe_name: String,
+    pub profile_id: String,
+    #[serde(default)]
+    pub output_mode: Option<OutputMode>,
+    #[serde(default)]
+    pub direct_mode: Option<DirectModeState>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
@@ -216,6 +267,10 @@ pub struct AppSettings {
     pub start_minimized: bool,
     #[serde(default = "default_true")]
     pub hotkeys_enabled: bool,
+    #[serde(default)]
+    pub hotkeys: HotkeyBindings,
+    #[serde(default)]
+    pub app_rules: Vec<AppProfileRule>,
     #[serde(default)]
     pub active_profile_id: Option<String>,
 }
@@ -233,6 +288,8 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             start_minimized: false,
             hotkeys_enabled: true,
+            hotkeys: HotkeyBindings::default(),
+            app_rules: Vec::new(),
             active_profile_id: None,
         }
     }

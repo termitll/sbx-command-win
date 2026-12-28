@@ -360,4 +360,39 @@ impl CreativeEqPreset {
             bands_db,
         })
     }
+
+    /// Build a Creative-compatible EQ preset JSON from an `EqState` snapshot.
+    pub fn from_eq_state(id: impl Into<String>, name: impl Into<String>, eq: &EqState) -> Self {
+        let bands: Vec<EqBandJson> = EQ_BAND_FREQS_HZ
+            .iter()
+            .zip(eq.bands_db.iter())
+            .map(|(&frequency, &value)| EqBandJson {
+                frequency,
+                value: finite_clamp(value, -24.0, 24.0, 0.0),
+            })
+            .collect();
+        let pre_amp = finite_clamp(eq.preamp_db, -12.0, 12.0, 0.0);
+        Self {
+            version: default_version(),
+            product: default_product(),
+            id: id.into(),
+            name: name.into(),
+            r#type: 0,
+            order: 0,
+            settings: vec![
+                CreativeEqSetting {
+                    r#type: "Speaker".to_string(),
+                    unit: default_unit(),
+                    pre_amp,
+                    bands: bands.clone(),
+                },
+                CreativeEqSetting {
+                    r#type: "Headphone".to_string(),
+                    unit: default_unit(),
+                    pre_amp,
+                    bands,
+                },
+            ],
+        }
+    }
 }

@@ -2,7 +2,7 @@
 //!
 //! Supports:
 //! - `--mock`              : run the GUI with the deterministic mock backend (no hardware needed)
-//! - `--mock-model <code>` : simulate a specific AE-series model (`ae7`, `ae5plus`, `ae5`, `ae3`, `ae9`, `ae9pe`)
+//! - `--mock-model <code>` : simulate a card (`ae7`, `ae5plus`, `ae5`, `ae3`, `ae9`, `ae9pe`, `sbz`, `sbzse`, `sbzx`, `sbzxr`, `recon3d`, `generic`)
 //! - `--list-devices`      : list active supported Sound Blaster render endpoints and exit
 //! - `--device <id|model>` : select a target endpoint by ID, model code, or name substring
 //! - `--minimized`         : start hidden in the Windows system tray (used by autostart)
@@ -14,6 +14,7 @@
 
 mod app;
 mod autostart;
+mod foreground;
 mod i18n;
 mod icons;
 mod platform_ui;
@@ -22,6 +23,7 @@ mod settings;
 mod style;
 mod tray_hotkeys;
 mod ui_eq_curve;
+mod updater;
 
 use sbx_win_core::{Ae7Backend, CardModel, MockBackend};
 
@@ -204,7 +206,7 @@ fn main() {
         println!("sbx-command-win {}", env!("CARGO_PKG_VERSION"));
         println!("Usage: sbx-command-win [--mock] [--mock-model <code>] [--list-devices] [--device <id|model>] [--minimized] [--probe] [--probe-file <path>] [--probe-mock]");
         println!("  --mock               Launch GUI using the simulated backend");
-        println!("  --mock-model <code>  Simulate model: ae7, ae5plus, ae5, ae3, ae9, ae9pe, generic");
+        println!("  --mock-model <code>  Simulate: ae7, ae5plus, ae5, ae3, ae9, ae9pe, sbz, sbzse, sbzx, sbzxr, recon3d, generic");
         println!("  --list-devices       List active supported Sound Blaster render endpoints and exit");
         println!("  --device <id|model>  Select endpoint by ID, model code, or name substring");
         println!("  --minimized          Start hidden in the system tray (Windows)");

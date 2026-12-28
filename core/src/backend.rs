@@ -1,8 +1,9 @@
 //! Hardware backend trait and error types shared by Core Audio, `ISoundCore`, and `MockBackend`.
 
 use crate::model::{
-    Ae7State, AudioQuality, DacFilter, DirectModeState, EqState, HeadphoneGain, OutputMode,
-    SbxSettings,
+    Ae7State, AudioQuality, BassManagementState, CrystalVoiceState, DacFilter, DeviceControlState,
+    DirectModeState, DirectMonitorState, EncoderState, EqState, HeadphoneGain, OutputMode,
+    SbxSettings, SpeakerCalibratorState,
 };
 use std::fmt;
 
@@ -134,6 +135,67 @@ pub trait Ae7Backend {
     /// Stage 3: apply 10-band EQ state (rejected when Direct Mode is active).
     fn apply_eq(&mut self, _eq: &EqState) -> BackendResult<()> {
         Err(BackendError::NotSupported("EQ control is not available on this backend"))
+    }
+
+    /// Set raw `SpeakerConfig` mask reported by `EnumSpeakerConfig`.
+    fn set_speaker_config(&mut self, _mask: u32) -> BackendResult<()> {
+        Err(BackendError::NotSupported(
+            "Speaker configuration switching is not available on this backend",
+        ))
+    }
+
+    /// Apply changed fields of `Device Control` (`feat=0x01000001`).
+    fn apply_device_ctrl(
+        &mut self,
+        _prev: &DeviceControlState,
+        _next: &DeviceControlState,
+    ) -> BackendResult<()> {
+        Err(BackendError::NotSupported(
+            "Device Control settings are not available on this backend",
+        ))
+    }
+
+    /// Apply `Bass Management` (`feat=0x10000040`, rejected in Direct Mode).
+    fn apply_bass_mgmt(&mut self, _next: &BassManagementState) -> BackendResult<()> {
+        Err(BackendError::NotSupported(
+            "Bass Management is not available on this backend",
+        ))
+    }
+
+    /// Apply `Speaker Calibrator` (`feat=0x10000100`).
+    fn apply_speaker_cal(&mut self, _next: &SpeakerCalibratorState) -> BackendResult<()> {
+        Err(BackendError::NotSupported(
+            "Speaker Calibrator is not available on this backend",
+        ))
+    }
+
+    /// Apply SPDIF encoders (`DTS Interactive` / `Dolby Digital Live`).
+    fn apply_encoders(
+        &mut self,
+        _prev: &EncoderState,
+        _next: &EncoderState,
+    ) -> BackendResult<()> {
+        Err(BackendError::NotSupported(
+            "SPDIF encoder controls are not available on this backend",
+        ))
+    }
+
+    /// Apply `Direct Monitor Control` (`feat=0x01000005`).
+    fn apply_direct_monitor(&mut self, _next: &DirectMonitorState) -> BackendResult<()> {
+        Err(BackendError::NotSupported(
+            "Direct Monitor Control is not available on this backend",
+        ))
+    }
+
+    /// Apply changed `CrystalVoice` (`VIP`) capture DSP parameters.
+    fn apply_crystal_voice(
+        &mut self,
+        _prev: &CrystalVoiceState,
+        _next: &CrystalVoiceState,
+    ) -> BackendResult<()> {
+        Err(BackendError::NotSupported(
+            "CrystalVoice DSP is not available on this backend",
+        ))
     }
 
     /// Returns `true` once if the driver pushed a state-change event (`IEventNotify`) since last check.

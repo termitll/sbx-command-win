@@ -12,6 +12,9 @@ pub mod win;
 pub use backend::{Ae7Backend, BackendError, BackendKind, BackendResult, ProbeReport};
 pub use mock::MockBackend;
 pub use model::{
-    Ae7State, AudioQuality, CardModel, DacFilter, DeviceCapabilities, DeviceInfo, DirectModeState,
-    EqState, HeadphoneGain, MixFormat, OutputMode, SbxSettings, EQ_BAND_FREQS_HZ, EQ_BAND_LABELS,
+    Ae7State, AudioQuality, BassManagementState, CAL_CHANNEL_LABELS, CardModel, CrystalVoiceState,
+    DacFilter, DeviceCapabilities, DeviceControlState, DeviceInfo, DirectModeState,
+    DirectMonitorState, EQ_BAND_FREQS_HZ, EQ_BAND_LABELS, EncoderState, EqState, HeadphoneGain,
+    MIC_EQ_BAND_LABELS, MixFormat, OutputMode, SbxSettings, SpeakerCalChannel,
+    SpeakerCalibratorState, SpeakerConfigOption,
 };

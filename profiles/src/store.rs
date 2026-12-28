@@ -70,19 +70,81 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// App-owned user profiles directory (`%AppData%\sbx-command-win\profiles` or `$XDG_CONFIG_HOME`).
 pub fn user_profiles_dir() -> PathBuf {
+    user_subdir("profiles")
+}
+
+/// App-owned user EQ presets directory (`%AppData%\sbx-command-win\eq-presets` or `$XDG_CONFIG_HOME`).
+pub fn user_eq_presets_dir() -> PathBuf {
+    user_subdir("eq-presets")
+}
+
+fn user_subdir(leaf: &str) -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("sbx-command-win").join("profiles");
+        return PathBuf::from(appdata).join("sbx-command-win").join(leaf);
     }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(xdg).join("sbx-command-win").join("profiles");
+        return PathBuf::from(xdg).join("sbx-command-win").join(leaf);
     }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home)
             .join(".config")
             .join("sbx-command-win")
-            .join("profiles");
+            .join(leaf);
     }
-    PathBuf::from("profiles")
+    PathBuf::from(leaf)
+}
+
+/// Safely validate a profile/preset filename stem (ASCII alphanumeric, `-`, `_`, non-empty, <= 64 chars).
+pub fn is_safe_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem.len() <= 64
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !matches!(
+            stem.to_ascii_uppercase().as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        )
+}
+
+/// Delete a user-owned `<id>.json` file inside `dir`, refusing symlinks or path traversal.
+pub fn delete_user_json(dir: &Path, id: &str) -> io::Result<()> {
+    if !is_safe_stem(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid profile or preset id",
+        ));
+    }
+    let path = dir.join(format!("{id}.json"));
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "refusing to delete non-regular file or symlink",
+        ));
+    }
+    fs::remove_file(path)
 }
 
 fn creative_product_subdirs(product_hints: &[&str], leaf: &str) -> Vec<PathBuf> {
@@ -145,6 +207,18 @@ pub fn load_profile(path: &Path) -> io::Result<CreativeProfile> {
 
 pub fn save_profile(path: &Path, profile: &CreativeProfile) -> io::Result<()> {
     let json = serde_json::to_string_pretty(profile)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    atomic_write(path, json.as_bytes())
+}
+
+pub fn load_eq_preset(path: &Path) -> io::Result<CreativeEqPreset> {
+    let raw = read_json_bounded(path)?;
+    serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+pub fn save_eq_preset(path: &Path, preset: &CreativeEqPreset) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(preset)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     atomic_write(path, json.as_bytes())
 }

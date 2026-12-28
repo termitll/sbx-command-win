@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::backend::{Ae7Backend, BackendError, BackendKind, BackendResult, ProbeReport};
 use crate::model::{
-    Ae7State, AudioQuality, DacFilter, DeviceCapabilities, DeviceInfo, DirectModeState, EqState,
-    HeadphoneGain, OutputMode, SbxSettings,
+    Ae7State, AudioQuality, BassManagementState, CrystalVoiceState, DacFilter, DeviceCapabilities,
+    DeviceControlState, DeviceInfo, DirectModeState, DirectMonitorState, EncoderState, EqState,
+    HeadphoneGain, OutputMode, SbxSettings, SpeakerCalibratorState,
 };
 use crate::win::core_audio::{ComGuard, CoreAudioEndpoint, find_ae_endpoint, list_ae_devices};
 use crate::win::sound_core::{EventSubscription, SoundCoreClient};
@@ -177,6 +178,29 @@ impl Ae7Backend for WinAe7Backend {
             if self.caps.has_eq {
                 state.eq = sc.read_eq_state();
             }
+            if self.caps.has_speaker_config {
+                let (cur_mask, items) = sc.read_speaker_configs();
+                state.speaker_config_mask = cur_mask;
+                state.speaker_configs = items;
+            }
+            if self.caps.has_any_device_ctrl() {
+                state.device_ctrl = sc.read_device_ctrl(&self.caps);
+            }
+            if self.caps.has_bass_mgmt {
+                state.bass_mgmt = sc.read_bass_mgmt();
+            }
+            if self.caps.has_speaker_cal {
+                state.speaker_cal = sc.read_speaker_cal();
+            }
+            if self.caps.has_dts_encoder || self.caps.has_ddl_encoder {
+                state.encoders = sc.read_encoders(&self.caps);
+            }
+            if self.caps.has_direct_monitor {
+                state.direct_monitor = sc.read_direct_monitor();
+            }
+            if self.caps.has_any_recording() {
+                state.crystal_voice = sc.read_crystal_voice(&self.caps);
+            }
         } else {
             // Infer Direct vs DSP heuristically from WASAPI mix format when read-only.
             state.direct_mode = if state.mix_format.channels == 2 && state.mix_format.sample_rate_hz >= 192_000 {
@@ -336,6 +360,95 @@ impl Ae7Backend for WinAe7Backend {
             return Err(BackendError::LockedInDirectMode("EQ"));
         }
         sc.apply_eq_state(eq)
+    }
+
+    fn set_speaker_config(&mut self, mask: u32) -> BackendResult<()> {
+        if !self.caps.has_speaker_config {
+            return Err(BackendError::NotSupported(
+                "Speaker configuration is not exposed by this card",
+            ));
+        }
+        let sc = self.require_sc()?;
+        sc.set_param_u32_checked(
+            feature::PROCESSING_CONTROL,
+            param_processing::SPEAKER_CONFIG,
+            mask,
+        )
+    }
+
+    fn apply_device_ctrl(
+        &mut self,
+        prev: &DeviceControlState,
+        next: &DeviceControlState,
+    ) -> BackendResult<()> {
+        if !self.caps.has_any_device_ctrl() {
+            return Err(BackendError::NotSupported(
+                "Device Control is not exposed by this card",
+            ));
+        }
+        let sc = self.require_sc()?;
+        sc.apply_device_ctrl_delta(prev, next, &self.caps)
+    }
+
+    fn apply_bass_mgmt(&mut self, next: &BassManagementState) -> BackendResult<()> {
+        if !self.caps.has_bass_mgmt {
+            return Err(BackendError::NotSupported(
+                "Bass Management is not exposed by this card",
+            ));
+        }
+        let sc = self.require_sc()?;
+        if self.detect_direct_mode(sc).effects_locked() {
+            return Err(BackendError::LockedInDirectMode("Bass Management"));
+        }
+        sc.apply_bass_mgmt(next)
+    }
+
+    fn apply_speaker_cal(&mut self, next: &SpeakerCalibratorState) -> BackendResult<()> {
+        if !self.caps.has_speaker_cal {
+            return Err(BackendError::NotSupported(
+                "Speaker Calibrator is not exposed by this card",
+            ));
+        }
+        let sc = self.require_sc()?;
+        sc.apply_speaker_cal(next)
+    }
+
+    fn apply_encoders(
+        &mut self,
+        prev: &EncoderState,
+        next: &EncoderState,
+    ) -> BackendResult<()> {
+        if !self.caps.has_dts_encoder && !self.caps.has_ddl_encoder {
+            return Err(BackendError::NotSupported(
+                "SPDIF encoders are not exposed by this card",
+            ));
+        }
+        let sc = self.require_sc()?;
+        sc.apply_encoders_delta(prev, next, &self.caps)
+    }
+
+    fn apply_direct_monitor(&mut self, next: &DirectMonitorState) -> BackendResult<()> {
+        if !self.caps.has_direct_monitor {
+            return Err(BackendError::NotSupported(
+                "Direct Monitor is not exposed by this card",
+            ));
+        }
+        let sc = self.require_sc()?;
+        sc.apply_direct_monitor(next)
+    }
+
+    fn apply_crystal_voice(
+        &mut self,
+        prev: &CrystalVoiceState,
+        next: &CrystalVoiceState,
+    ) -> BackendResult<()> {
+        if !self.caps.has_any_recording() {
+            return Err(BackendError::NotSupported(
+                "CrystalVoice DSP is not exposed by this card",
+            ));
+        }
+        let sc = self.require_sc()?;
+        sc.apply_crystal_voice_delta(prev, next, &self.caps)
     }
 
     fn take_dirty_flag(&self) -> bool {
