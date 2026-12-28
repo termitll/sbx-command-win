@@ -44,9 +44,9 @@ use crate::updater::{UpdateCheckResult, check_latest_release};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
+    Playback,
     Sbx,
     Equalizer,
-    Playback,
     Recording,
     Calibration,
     Settings,
@@ -460,7 +460,7 @@ impl SbxWinApp {
             lang_picker_open: false,
             tray,
             window_hidden,
-            tab: NavTab::Sbx,
+            tab: NavTab::Playback,
             last_error,
             status_notice: None,
             probe_text: String::new(),
@@ -1778,9 +1778,9 @@ impl SbxWinApp {
         let sidebar = container(
             column![
                 brand_card,
+                nav_button(pal, icons::NAV_PLAYBACK_SVG, t.nav_playback, self.tab == NavTab::Playback, Message::SelectTab(NavTab::Playback)),
                 nav_button(pal, icons::NAV_SBX_SVG, "SBX Acoustic Engine", self.tab == NavTab::Sbx, Message::SelectTab(NavTab::Sbx)),
                 nav_button(pal, icons::NAV_EQ_SVG, t.nav_eq, self.tab == NavTab::Equalizer, Message::SelectTab(NavTab::Equalizer)),
-                nav_button(pal, icons::NAV_PLAYBACK_SVG, t.nav_playback, self.tab == NavTab::Playback, Message::SelectTab(NavTab::Playback)),
                 nav_button(pal, icons::NAV_REC_SVG, t.nav_recording, self.tab == NavTab::Recording, Message::SelectTab(NavTab::Recording)),
                 nav_button(pal, icons::NAV_CAL_SVG, t.nav_calibration, self.tab == NavTab::Calibration, Message::SelectTab(NavTab::Calibration)),
                 nav_button(pal, icons::NAV_SETTINGS_SVG, t.nav_settings, self.tab == NavTab::Settings, Message::SelectTab(NavTab::Settings)),
