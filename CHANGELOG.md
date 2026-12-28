@@ -3,6 +3,21 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-28
+
+### Security
+- **`REA-01` (High):** Eliminated script injection risk in `.github/workflows/release.yml` by passing `github.ref_name` through `env: TAG_NAME` with strict semver regex validation, and disabled `persist-credentials` in `actions/checkout` across both workflows.
+- **`REA-02` (Medium):** Cached `uxtheme.dll` dark menu ordinals (`#135`/`#136`) once in `OnceLock` (eliminating repeated `LoadLibraryExW` calls) and gated them on Windows build `>= 19041`.
+- **`REA-03` (Low):** Tightened URL allowlist to require an exact path boundary (`/`) with no control/whitespace chars; validated release tags and built release URLs locally instead of trusting `html_url`; handled prerelease semver ordering; moved the manual `WinHTTP` update check onto a background thread (`UpdateStatus::Checking`).
+- **`REA-04` (Low):** Verified `CtxHdC64.dll` Authenticode signer subject (`Creative Technology` or `Microsoft Windows Hardware Compatibility` / WHQL) via `WTHelperProvDataFromStateData` + `CertGetNameStringW` (enabled `Win32_Security_Cryptography_Catalog` and `Win32_Security_Cryptography_Sip`).
+- **`REA-05` (Low):** Added filename collision checks to `ImportProfile`, `SaveCustomEqPreset`, and `ImportEqPreset`; rejected `-` and switched `--probe-file` writes to `atomic_write` (eliminating TOCTOU).
+- **`REA-06` (Low):** Pinned `innosetup` package version (`6.7.3`) in CI and release workflows.
+- **`REA-07` (Info):** Removed unused `CTX_HDC64_SYSTEM_PATH` and stale example GUID comment; added `USERDOMAIN` and `>= 3` char threshold to `redact_sensitive`; checked top-level `"theme"` key via `serde_json::Value` during legacy migration; disallowed `/` and `\` in app rule exe names.
+
+### Fixed
+- Gated **`Bass Management`** to **`DSP Mode` + `Speakers`** with a 13-language notice on `Headphones` (replacing the live `0x80070005` driver error) and replaced the disabled crossover slider with a non-interactive `progress_bar`.
+- Added state rollback (`committed_bm`, `committed_cal`, `committed_dm`) when the driver rejects `Bass Management`, `Speaker Calibrator`, or `Direct Monitor` writes.
+
 ## [0.3.1] - 2026-12-28
 
 ### Changed
