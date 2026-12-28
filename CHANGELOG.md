@@ -3,6 +3,17 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-28
+
+### Added
+- **No Supported Audio Card Dialog:** On Windows startup (without `--mock`), when no active supported Sound Blaster Render endpoint is found, a themed modal overlay (`stack` + `opaque`) now appears over the workspace while keeping the top header live for **Theme** and **Language** switching across all 13 locales.
+  - Shows supported models, active `--device` filter (if set), and a scrollable list of detected Windows playback devices (`WinAe7Backend::list_unmatched_render_names`).
+  - Provides **Retry** (re-probes and seamlessly attaches live hardware if found, with attempt counter on miss), **Demo Mode** (dismisses into the simulator without error clutter; footer **Refresh** still tries to attach real hardware), **Copy Diagnostics** (redacted report copied to clipboard), and **Exit**.
+- Generalized `BackendError::DeviceNotFound` and `find_ae_endpoint` wording beyond `AE-7`.
+
+### Fixed
+- Prevented long header notices/errors from wrapping onto multiple lines (`Wrapping::None` + clipped left slot) and kept the header clean when the no-device dialog is visible.
+
 ## [0.3.2] - 2026-12-28
 
 ### Security
