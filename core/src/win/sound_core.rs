@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Direct in-process loader and safe wrapper for `CtxHdC64.dll` (`ISoundCore`).
 
 use core::ffi::c_void;

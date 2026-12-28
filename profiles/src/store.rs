@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Disk loading/saving for user profiles and read-only discovery of Creative AE-7 presets.
 
 use std::fs;

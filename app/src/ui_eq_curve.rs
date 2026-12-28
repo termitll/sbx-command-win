@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Pure-Rust `iced::widget::canvas` 10-band EQ frequency response curve (`tiny-skia`).
 
 use iced::alignment;

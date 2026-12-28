@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Verified Creative Sound Blaster AE-7 identifiers, COM GUIDs, and `FxProperties` keys
 //! gathered from `oem92.inf` (`6.0.105.65`) and `CtxHdC64.dll` (`CtHdaCtlLib`).
 

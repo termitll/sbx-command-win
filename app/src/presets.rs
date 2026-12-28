@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Discovers user profiles + Creative AE-7 JSON presets (read-only) with clean built-in fallbacks.
 
 use std::collections::HashSet;

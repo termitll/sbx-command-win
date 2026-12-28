@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Deterministic mock backend for unit tests, Linux UI preview, and hardware-free runs.
 
 use crate::backend::{Ae7Backend, BackendError, BackendKind, BackendResult, ProbeReport};

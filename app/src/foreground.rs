@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Lightweight foreground executable lookup for per-app auto-profile switching.
 //! Zero extra dependencies; returns `None` on non-Windows platforms.
 

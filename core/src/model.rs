@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Domain state model for Sound Blaster AE-7 on Windows 11.
 
 use serde::{Deserialize, Serialize};

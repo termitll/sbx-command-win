@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Native Win32 system tray icon (`Shell_NotifyIconW`) and global hotkeys (`RegisterHotKey`).
 //! Uses zero external crates beyond `windows 0.62` (and compiles as a clean no-op on non-Windows).
 

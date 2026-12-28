@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Core domain model, Creative AE-7 hardware/COM identifiers, backend trait,
 //! deterministic mock backend, and (on Windows) Core Audio + `CtxHdC64.dll` adapters.
 

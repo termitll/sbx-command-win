@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Per-user Windows autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 //! (does NOT require administrator privileges).
 

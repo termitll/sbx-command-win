@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Serde schema matching Creative Sound Blaster Command `AE7\Profiles\*.json`
 //! and `AE7\Presets\EQ\*.json`.
 

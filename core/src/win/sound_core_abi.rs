@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Exact `#[repr(C)]` COM ABI definitions for `C:\WINDOWS\System32\CtxHdC64.dll` (`CtHdaCtlLib`).
 //!
 //! Layout, sizes, alignments, vtable offsets, GUIDs, and enum constants verified directly

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Manual (user-triggered) GitHub release update check using native Windows `WinHTTP`.
 //! Performs zero background network requests and sends zero telemetry.
 

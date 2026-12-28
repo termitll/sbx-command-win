@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Persistent application settings (`%AppData%\sbx-command-win\settings.json`),
 //! theme preference (`System` / `Dark` / `Light`), and 13-language locale detection.
 

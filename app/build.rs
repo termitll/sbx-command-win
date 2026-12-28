@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Optional zero-dependency PE resource compiler for Windows builds.
 //! Embeds `assets/sbx-command-win.ico` and `VERSIONINFO` when `rc.exe` is available.
 

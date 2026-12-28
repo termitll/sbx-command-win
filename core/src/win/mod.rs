@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Live Windows 11 backend combining Core Audio (`WASAPI`) and `CtxHdC64.dll` (`ISoundCore`).
 
 pub mod core_audio;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Hardware backend trait and error types shared by Core Audio, `ISoundCore`, and `MockBackend`.
 
 use crate::model::{

@@ -12,6 +12,7 @@ dist/
 *.dll
 *.hda
 *.cat
+*.inf
 *.pnf
 *.reg
 *.dmp
@@ -19,6 +20,8 @@ dist/
 probe-*-out.txt
 ae7-typelib-out.txt
 ae7-sc-probe*.txt
+*-typelib-*.txt
+*-probe*.txt
 
 # Local user configs / IDE
 .vscode/

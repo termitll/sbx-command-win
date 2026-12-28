@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! AE-7 compatible JSON profile and EQ preset storage.
 
 pub mod schema;

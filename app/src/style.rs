@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Visual tokens and reusable widget styling matching `sbx-command` (`iced 0.14` + `tiny-skia`).
 
 use iced::widget::{Space, button, column, container, progress_bar, row, slider, text, toggler};

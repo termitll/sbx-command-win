@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Windows Core Audio (`WASAPI` / `MMDevice` / `IPropertyStore`) wrapper for AE-7.
 
 use windows::Win32::Devices::FunctionDiscovery::{
