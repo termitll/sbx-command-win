@@ -66,7 +66,7 @@ jobs:
           $body = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "Release $tag" }
           $sums = (Get-Content -Raw -Encoding UTF8 "dist\SHA256SUMS.txt").Trim()
           $fence = '```'
-          $notes = "$body`n`n## SHA-256 Checksums`n$fence`n$sums`n$fence`n`n> Static MSVC CRT (+crt-static) — no VC++ Redistributable, .NET Runtime, or WebView2 required."
+          $notes = "$body`n`n## SHA-256 Checksums`n$fence`n$sums`n$fence"
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           Set-Content -LiteralPath $notesFile -Value $notes -Encoding UTF8
           $assets = @(
