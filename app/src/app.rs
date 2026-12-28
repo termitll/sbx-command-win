@@ -2080,9 +2080,9 @@ impl SbxWinApp {
                 styled_toggler(pal, self.state.direct_mode.is_direct(), caps.has_direct_mode, 20.0, |on| {
                     Message::SetDirectMode(if on { DirectModeState::DirectMode } else { DirectModeState::DspMode })
                 }),
-                sound_icon,
                 text(t.footer_sound).size(12.5).color(if self.state.muted { pal.warn_fg } else { pal.text_primary }),
                 styled_toggler(pal, !self.state.muted, true, 20.0, |_| Message::ToggleMute),
+                sound_icon,
                 slider(0.0..=1.0, self.state.volume_scalar, Message::VolumeChanged)
                     .step(0.01_f32)
                     .width(Length::Fill)
