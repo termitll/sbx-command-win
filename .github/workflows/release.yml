@@ -46,9 +46,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $changelog = Get-Content -Raw -Encoding UTF8 "CHANGELOG.md"
+          $pattern = "(?ms)^## \[$([regex]::Escape($ver))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+          $m = [regex]::Match($changelog, $pattern)
+          $body = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "Release $tag" }
+          $sums = (Get-Content -Raw -Encoding UTF8 "dist\SHA256SUMS.txt").Trim()
+          $fence = '```'
+          $notes = "$body`n`n## SHA-256 Checksums`n$fence`n$sums`n$fence`n`n> Static MSVC CRT (+crt-static) — no VC++ Redistributable, .NET Runtime, or WebView2 required."
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -LiteralPath $notesFile -Value $notes -Encoding UTF8
           $assets = @(
             (Get-Item "dist\sbx-command-win-*-win64-setup.exe").FullName
             (Get-Item "dist\sbx-command-win-*-win64-portable.zip").FullName
             (Get-Item "dist\SHA256SUMS.txt").FullName
           )
-          gh release create $tag @assets --title $tag --generate-notes --latest
+          gh release create $tag @assets --title $tag --notes-file $notesFile --latest
