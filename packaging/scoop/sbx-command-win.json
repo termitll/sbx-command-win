@@ -1,12 +1,12 @@
 {
-    "version": "0.3.6",
+    "version": "0.3.7",
     "description": "Lightweight pure-Rust Windows 11 control center for Creative Sound Blaster AE-series cards.",
     "homepage": "https://github.com/termitll/sbx-command-win",
     "license": "MIT|Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/termitll/sbx-command-win/releases/download/v0.3.6/sbx-command-win-v0.3.6-win64-portable.zip",
-            "hash": "725c25f3ff1d871c2bed1e138c80ac5be9fe487a1c3c438d74991b43867e077b"
+            "url": "https://github.com/termitll/sbx-command-win/releases/download/v0.3.7/sbx-command-win-v0.3.7-win64-portable.zip",
+            "hash": "192d495758db4f814ed6643a3998c70b398121c25a282f0d7f2eb491655f80b6"
         }
     },
     "bin": "sbx-command-win.exe",
