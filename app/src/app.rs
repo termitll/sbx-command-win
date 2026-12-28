@@ -1635,13 +1635,13 @@ impl SbxWinApp {
 
         let header = container(
             row![
-                container(left_slot).width(Length::FillPortion(2)),
+                container(left_slot).width(Length::FillPortion(1)).clip(true),
                 column![
                     text("SBX Command").size(13.5).color(pal.text_primary),
                     text(t.app_subtitle).size(11).color(pal.text_muted),
                 ]
                 .align_x(Alignment::Center)
-                .width(Length::FillPortion(3)),
+                .width(Length::Shrink),
                 row![
                     Space::new().width(Length::Fill),
                     text(t.theme_label).size(11.5).color(pal.text_muted),
@@ -1663,7 +1663,7 @@ impl SbxWinApp {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
-                .width(Length::FillPortion(4)),
+                .width(Length::FillPortion(1)),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
