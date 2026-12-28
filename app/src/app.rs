@@ -312,6 +312,18 @@ struct SbxWinApp {
     eq_curve_cache: canvas::Cache,
 }
 
+fn build_window_settings(hide_on_boot: bool) -> window::Settings {
+    let icon = window::icon::from_rgba(include_bytes!("../assets/icon32.rgba").to_vec(), 32, 32).ok();
+    window::Settings {
+        size: Size::new(1140.0, 760.0),
+        min_size: Some(Size::new(940.0, 620.0)),
+        visible: !hide_on_boot || cfg!(not(windows)),
+        exit_on_close_request: false,
+        icon,
+        ..window::Settings::default()
+    }
+}
+
 pub fn run_gui(
     force_mock: bool,
     start_minimized_arg: bool,
@@ -320,15 +332,7 @@ pub fn run_gui(
 ) -> iced::Result {
     let settings = load_settings();
     let hide_on_boot = start_minimized_arg;
-    let icon = window::icon::from_rgba(include_bytes!("../assets/icon32.rgba").to_vec(), 32, 32).ok();
-
-    let win = window::Settings {
-        size: Size::new(1140.0, 760.0),
-        min_size: Some(Size::new(940.0, 620.0)),
-        visible: !hide_on_boot || cfg!(not(windows)),
-        icon,
-        ..window::Settings::default()
-    };
+    let win = build_window_settings(hide_on_boot);
 
     iced::application(
         move || {
@@ -347,8 +351,8 @@ pub fn run_gui(
     .theme(SbxWinApp::theme)
     .style(SbxWinApp::window_style)
     .subscription(SbxWinApp::subscription)
-    .exit_on_close_request(false)
     .window(win)
+    .exit_on_close_request(false)
     .centered()
     .run()
 }
@@ -3401,6 +3405,13 @@ fn selector_drawer<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_settings_keep_exit_on_close_disabled() {
+        let win = build_window_settings(false);
+        assert!(!win.exit_on_close_request);
+        assert!(win.visible);
+    }
 
     #[test]
     fn no_device_diagnostics_lists_endpoints_and_selector() {
