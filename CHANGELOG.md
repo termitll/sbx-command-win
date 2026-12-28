@@ -3,6 +3,14 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-28
+
+### Changed
+- Moved **`Playback`** to the top of the sidebar navigation and made it the default landing tab.
+
+### Fixed
+- Centered the **`SBX Command`** header title symmetrically (`FillPortion(1)` / `Shrink` / `FillPortion(1)` with clipped left slot) so it stays dead-center at every window width and language.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added
