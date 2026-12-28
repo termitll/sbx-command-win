@@ -8,6 +8,7 @@
 [![UI](https://img.shields.io/badge/UI-iced%200.14%20%2B%20tiny--skia-e63242)](https://iced.rs/)
 [![Audio](https://img.shields.io/badge/Windows%2011-Core%20Audio%20%2B%20CtxHdC64-red)](#architecture)
 [![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue.svg)](#license)
+[![Discord](https://img.shields.io/discord/1586744026235801793?logo=discord&logoColor=white&label=Discord&color=5865F2)](https://discord.gg/YYwXqnzYE4)
 
 <br/>
 
