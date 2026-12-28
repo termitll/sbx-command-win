@@ -3,6 +3,11 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-29
+
+### Fixed
+- Fixed close button (`×`) exiting the app instead of minimizing to the system tray: `.window(win)` was previously chained after `.exit_on_close_request(false)` in `app/src/app.rs`, overwriting `exit_on_close_request` back to `true` even when `minimize_to_tray` was enabled and the tray was active. Explicitly set `exit_on_close_request: false` inside `build_window_settings()`, moved `.window(win)` before `.exit_on_close_request(false)`, and added a regression test.
+
 ## [0.3.4] - 2026-12-29
 
 ### Added
