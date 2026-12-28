@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
 use windows::Win32::Foundation::{E_NOINTERFACE, E_POINTER, HMODULE, HWND, S_OK};
+use windows::Win32::Security::Cryptography::{CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
     WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
-    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvCertFromChain,
+    WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows::Win32::System::Com::IClassFactory;
 use windows::Win32::System::LibraryLoader::{
@@ -114,6 +116,11 @@ fn verify_authenticode_signature(path: &Path) -> BackendResult<()> {
             &mut data as *mut _ as *mut c_void,
         )
     };
+    let publisher_ok = if status == 0 {
+        unsafe { signer_is_creative_or_whql(data.hWVTStateData) }
+    } else {
+        None
+    };
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
         let _ = WinVerifyTrust(
@@ -129,7 +136,46 @@ fn verify_authenticode_signature(path: &Path) -> BackendResult<()> {
             detail: format!("Refusing to load unsigned or untrusted DLL: {}", path.display()),
         });
     }
-    Ok(())
+    match publisher_ok {
+        Some(true) => Ok(()),
+        _ => Err(BackendError::ComFailure {
+            context: "WinVerifyTrust(CtxHdC64.dll publisher)",
+            hresult: -2146762485, // TRUST_E_EXPLICIT_DISTRUST
+            detail: format!("Unexpected DLL signer on {}", path.display()),
+        }),
+    }
+}
+
+unsafe fn signer_is_creative_or_whql(state_data: windows::Win32::Foundation::HANDLE) -> Option<bool> {
+    let prov = unsafe { WTHelperProvDataFromStateData(state_data) };
+    if prov.is_null() {
+        return None;
+    }
+    let signer = unsafe { WTHelperGetProvSignerFromChain(prov, 0, false, 0) };
+    if signer.is_null() {
+        return None;
+    }
+    let cert = unsafe { WTHelperGetProvCertFromChain(signer, 0) };
+    if cert.is_null() {
+        return None;
+    }
+    let ctx = unsafe { (*cert).pCert };
+    if ctx.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 256];
+    let len = unsafe {
+        CertGetNameStringW(ctx, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, Some(&mut buf))
+    };
+    if len <= 1 {
+        return None;
+    }
+    let subject = String::from_utf16_lossy(&buf[..(len as usize - 1).min(buf.len())])
+        .to_ascii_lowercase();
+    Some(
+        subject.contains("creative technology")
+            || subject.contains("microsoft windows hardware compatibility"),
+    )
 }
 
 fn ensure_module_loaded() -> BackendResult<(HMODULE, PathBuf)> {
@@ -223,8 +269,7 @@ impl SoundCoreClient {
         unsafe { &*vtbl_ptr }
     }
 
-    /// Bind this `ISoundCore` instance to a specific MMDevice endpoint ID
-    /// (e.g. `{0.0.0.00000000}.{9b238073-d4a9-4235-a30e-0a2865078a3f}`).
+    /// Bind this `ISoundCore` instance to a specific MMDevice endpoint ID.
     pub fn bind_endpoint(&mut self, endpoint_id: &str) -> BackendResult<()> {
         let mut info = StHardwareInfo::default();
         info.info_type = HARDWARE_INFO_ENDPOINT_ID;

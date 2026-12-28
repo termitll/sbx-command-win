@@ -147,8 +147,6 @@ pub mod com {
         [0xa0, 0xd6, 0x73, 0xd8, 0x96, 0x26, 0x93, 0x47],
     );
 
-    /// Primary 64-bit control library path (never copied into repo).
-    pub const CTX_HDC64_SYSTEM_PATH: &str = r"C:\WINDOWS\System32\CtxHdC64.dll";
     /// Fallback DriverStore path observed on the reference Win11 AE-7 package (`6.0.105.65`).
     pub const CTX_HDC64_DRIVERSTORE_GLOB_HINT: &str = "ctxhda.inf_amd64_";
 }

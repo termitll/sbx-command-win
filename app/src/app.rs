@@ -65,6 +65,7 @@ enum LogStatus {
 #[derive(Debug, Clone)]
 enum UpdateStatus {
     Idle,
+    Checking,
     UpToDate(String),
     Available { latest: String, url: String },
     Failed(String),
@@ -241,6 +242,7 @@ struct SbxWinApp {
     probe_text: String,
     log_status: LogStatus,
     update_status: UpdateStatus,
+    update_rx: Option<std::sync::mpsc::Receiver<UpdateCheckResult>>,
     profiles: Vec<CreativeProfile>,
     selected_profile_idx: Option<usize>,
     profile_picker_open: bool,
@@ -466,6 +468,7 @@ impl SbxWinApp {
             probe_text: String::new(),
             log_status: LogStatus::Empty,
             update_status: UpdateStatus::Idle,
+            update_rx: None,
             profiles,
             selected_profile_idx,
             profile_picker_open: false,
@@ -942,6 +945,26 @@ impl SbxWinApp {
                 if self.tick_counter % 25 == 0 {
                     self.poll_app_rules();
                 }
+                if let Some(rx) = &self.update_rx {
+                    match rx.try_recv() {
+                        Ok(res) => {
+                            self.update_status = match res {
+                                UpdateCheckResult::UpToDate(tag) => UpdateStatus::UpToDate(tag),
+                                UpdateCheckResult::UpdateAvailable { latest, url } => {
+                                    UpdateStatus::Available { latest, url }
+                                }
+                                UpdateCheckResult::Failed(err) => UpdateStatus::Failed(err),
+                            };
+                            self.update_rx = None;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            self.update_status =
+                                UpdateStatus::Failed("Update check stopped unexpectedly".to_string());
+                            self.update_rx = None;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
                 if !self.window_hidden
                     && let Ok(peak) = self.backend.peak_level()
                 {
@@ -1165,6 +1188,14 @@ impl SbxWinApp {
                             let safe_id = sanitize_stem(&profile.id);
                             if !is_safe_stem(&safe_id) {
                                 self.last_error = Some("Invalid profile ID in imported file.".to_string());
+                            } else if self
+                                .profiles
+                                .iter()
+                                .any(|p| p.id.eq_ignore_ascii_case(&safe_id))
+                            {
+                                self.last_error = Some(format!(
+                                    "Profile '{safe_id}' already exists — delete or rename it before importing."
+                                ));
                             } else {
                                 let dest = user_profiles_dir().join(format!("{safe_id}.json"));
                                 let mut imported = profile;
@@ -1233,6 +1264,12 @@ impl SbxWinApp {
                 let safe_id = sanitize_stem(raw_name);
                 if raw_name.is_empty() || !is_safe_stem(&safe_id) {
                     self.last_error = Some("Enter a valid EQ preset name (A-Z, 0-9, '-' or '_').".to_string());
+                } else if self
+                    .eq_presets
+                    .iter()
+                    .any(|p| p.id.eq_ignore_ascii_case(&safe_id) && p.name != raw_name)
+                {
+                    self.last_error = Some("EQ preset filename collision — choose another name.".to_string());
                 } else {
                     let preset = CreativeEqPreset::from_eq_state(&safe_id, raw_name, &self.state.eq);
                     let path = user_eq_presets_dir().join(format!("{safe_id}.json"));
@@ -1275,6 +1312,14 @@ impl SbxWinApp {
                             let safe_id = sanitize_stem(&preset.id);
                             if !is_safe_stem(&safe_id) {
                                 self.last_error = Some("Invalid preset ID in imported file.".to_string());
+                            } else if self
+                                .eq_presets
+                                .iter()
+                                .any(|p| p.id.eq_ignore_ascii_case(&safe_id))
+                            {
+                                self.last_error = Some(format!(
+                                    "EQ preset '{safe_id}' already exists — delete or rename it before importing."
+                                ));
                             } else {
                                 let dest = user_eq_presets_dir().join(format!("{safe_id}.json"));
                                 let mut imported = preset;
@@ -1503,7 +1548,11 @@ impl SbxWinApp {
                     .selected_profile_idx
                     .and_then(|i| self.profiles.get(i))
                     .map(|p| p.id.clone());
-                if exe.is_empty() || !exe.ends_with(".exe") {
+                if exe.is_empty()
+                    || !exe.ends_with(".exe")
+                    || exe.contains('/')
+                    || exe.contains('\\')
+                {
                     self.last_error = Some("Enter an executable filename ending in .exe (e.g. cs2.exe).".to_string());
                 } else if let Some(pid) = profile_id {
                     self.settings.app_rules.retain(|r| !r.exe_name.eq_ignore_ascii_case(&exe));
@@ -1567,13 +1616,15 @@ impl SbxWinApp {
                 }
             }
             Message::CheckForUpdates => {
-                self.update_status = match check_latest_release(env!("CARGO_PKG_VERSION")) {
-                    UpdateCheckResult::UpToDate(tag) => UpdateStatus::UpToDate(tag),
-                    UpdateCheckResult::UpdateAvailable { latest, url } => {
-                        UpdateStatus::Available { latest, url }
-                    }
-                    UpdateCheckResult::Failed(err) => UpdateStatus::Failed(err),
-                };
+                if self.update_rx.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.update_rx = Some(rx);
+                    self.update_status = UpdateStatus::Checking;
+                    let cur = env!("CARGO_PKG_VERSION");
+                    std::thread::spawn(move || {
+                        let _ = tx.send(check_latest_release(cur));
+                    });
+                }
             }
             Message::OpenUpdateUrl => {
                 if let UpdateStatus::Available { url, .. } = &self.update_status
@@ -2745,6 +2796,7 @@ impl SbxWinApp {
 
         let update_row: Element<'_, Message> = match &self.update_status {
             UpdateStatus::Idle => action_button(pal, t.about_check_updates, false, true, Message::CheckForUpdates),
+            UpdateStatus::Checking => action_button(pal, "...", false, false, Message::CheckForUpdates),
             UpdateStatus::UpToDate(tag) => row![
                 badge(format!("{}: {tag}", t.about_up_to_date), pal.ok_bg, pal.ok_fg),
                 action_button(pal, t.about_check_updates, false, true, Message::CheckForUpdates),

@@ -318,9 +318,13 @@ pub fn load_settings() -> AppSettings {
     };
     let clean = raw.trim_start_matches('\u{feff}');
     let mut s: AppSettings = serde_json::from_str(clean).unwrap_or_default();
-    // Migrate legacy `dark_theme` only if `"theme"` key is absent in the loaded JSON.
+    let has_theme_key = serde_json::from_str::<serde_json::Value>(clean)
+        .ok()
+        .and_then(|v| v.as_object().map(|m| m.contains_key("theme")))
+        .unwrap_or(false);
+    // Migrate legacy `dark_theme` only if top-level `"theme"` key is absent in the loaded JSON.
     if let Some(legacy_dark) = s.dark_theme.take()
-        && !clean.contains("\"theme\"")
+        && !has_theme_key
     {
         s.theme = if legacy_dark {
             ThemePreference::Dark

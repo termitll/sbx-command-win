@@ -274,14 +274,12 @@ fn main() {
         match backend.probe_report() {
             Ok(report) => {
                 if let Some(path) = probe_file {
-                    let target = std::path::Path::new(&path);
-                    if let Ok(meta) = std::fs::symlink_metadata(target)
-                        && (!meta.file_type().is_file() || meta.file_type().is_symlink())
-                    {
-                        eprintln!("Refusing to overwrite non-regular file or symlink: {path}");
+                    if path.is_empty() || path == "-" || path.starts_with("--") {
+                        eprintln!("Invalid path after --probe-file: {path}");
                         std::process::exit(1);
                     }
-                    if let Err(e) = std::fs::write(target, &report.text) {
+                    let target = std::path::Path::new(&path);
+                    if let Err(e) = sbx_win_profiles::atomic_write(target, report.text.as_bytes()) {
                         eprintln!("Failed to write probe file {path}: {e}");
                         std::process::exit(1);
                     }

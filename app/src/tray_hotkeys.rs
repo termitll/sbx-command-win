@@ -265,32 +265,110 @@ mod imp {
     const HK_PROFILE: i32 = 5;
     const HK_WINDOW: i32 = 6;
 
-    /// Apply Windows 10/11 dark/light theme to Win32 popup context menus via `uxtheme.dll`
-    /// ordinals `#135` (`SetPreferredAppMode`: 2=ForceDark, 3=ForceLight) and `#136`
-    /// (`FlushMenuThemes`). Loaded strictly from `System32`; silently no-ops if unavailable.
-    fn apply_win32_menu_theme(dark: bool) {
-        type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
-        type FlushMenuThemesFn = unsafe extern "system" fn();
+    /// Read Windows build number from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
+    /// so undocumented `uxtheme.dll` ordinals are only resolved on builds where their ABI is known.
+    fn is_supported_dark_menu_build() -> bool {
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+            RegOpenKeyExW, RegQueryValueExW,
+        };
 
-        let dll_name = wide_z("uxtheme.dll");
-        let Ok(hmod) = (unsafe {
-            LoadLibraryExW(PCWSTR(dll_name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-        }) else {
-            return;
+        let subkey = wide_z(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let val = wide_z("CurrentBuildNumber");
+        let mut hkey = HKEY::default();
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                KEY_QUERY_VALUE,
+                &mut hkey,
+            )
+        } != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let mut ty = REG_VALUE_TYPE::default();
+        let mut buf = [0u16; 32];
+        let mut size = (buf.len() * 2) as u32;
+        let err = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(val.as_ptr()),
+                None,
+                Some(&mut ty),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut size),
+            )
         };
         unsafe {
-            if let Some(f) = GetProcAddress(hmod, PCSTR(135usize as *const u8)) {
-                let set_mode = core::mem::transmute::<
-                    unsafe extern "system" fn() -> isize,
-                    SetPreferredAppModeFn,
-                >(f);
+            let _ = RegCloseKey(hkey);
+        }
+        if err != ERROR_SUCCESS || ty != REG_SZ {
+            return false;
+        }
+        let words = (size as usize) / 2;
+        let slice = &buf[..words.min(buf.len())];
+        let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+        String::from_utf16_lossy(&slice[..end])
+            .trim()
+            .parse::<u32>()
+            .is_ok_and(|build| build >= 19041)
+    }
+
+    struct UxThemeFns {
+        set_mode: Option<unsafe extern "system" fn(i32) -> i32>,
+        flush: Option<unsafe extern "system" fn()>,
+    }
+
+    /// Resolve and cache Windows 10 (2004+) / 11 `uxtheme.dll` ordinals `#135` (`SetPreferredAppMode`:
+    /// 2=ForceDark, 3=ForceLight) and `#136` (`FlushMenuThemes`) once for the process lifetime.
+    /// Loaded strictly from `System32`; silently no-ops if unavailable or on older builds.
+    fn uxtheme_fns() -> &'static UxThemeFns {
+        static CACHE: std::sync::OnceLock<UxThemeFns> = std::sync::OnceLock::new();
+        CACHE.get_or_init(|| {
+            if !is_supported_dark_menu_build() {
+                return UxThemeFns {
+                    set_mode: None,
+                    flush: None,
+                };
+            }
+            let dll_name = wide_z("uxtheme.dll");
+            let Ok(hmod) = (unsafe {
+                LoadLibraryExW(PCWSTR(dll_name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            }) else {
+                return UxThemeFns {
+                    set_mode: None,
+                    flush: None,
+                };
+            };
+            // `hmod` is intentionally held for the process lifetime to keep cached pointers valid.
+            unsafe {
+                let set_mode = GetProcAddress(hmod, PCSTR(135usize as *const u8)).map(|f| {
+                    core::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(i32) -> i32,
+                    >(f)
+                });
+                let flush = GetProcAddress(hmod, PCSTR(136usize as *const u8)).map(|f| {
+                    core::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(),
+                    >(f)
+                });
+                UxThemeFns { set_mode, flush }
+            }
+        })
+    }
+
+    fn apply_win32_menu_theme(dark: bool) {
+        let fns = uxtheme_fns();
+        unsafe {
+            if let Some(set_mode) = fns.set_mode {
                 let _ = set_mode(if dark { 2 } else { 3 });
             }
-            if let Some(f) = GetProcAddress(hmod, PCSTR(136usize as *const u8)) {
-                let flush = core::mem::transmute::<
-                    unsafe extern "system" fn() -> isize,
-                    FlushMenuThemesFn,
-                >(f);
+            if let Some(flush) = fns.flush {
                 flush();
             }
         }

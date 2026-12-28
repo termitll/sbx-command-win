@@ -16,29 +16,77 @@ pub enum UpdateCheckResult {
 #[derive(Deserialize)]
 struct GhLatestRelease {
     tag_name: String,
-    #[serde(default)]
-    html_url: String,
 }
 
-/// Compare two simple `vX.Y.Z` / `X.Y.Z` version strings. Returns `true` if `latest > current`.
+/// Validate a release tag strictly (`vX.Y.Z` or `vX.Y.Z-prerelease`, safe ASCII characters only).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn is_valid_release_tag(tag: &str) -> bool {
+    let body = tag.trim().strip_prefix(['v', 'V']).unwrap_or(tag.trim());
+    let Some((core, pre)) = body
+        .split_once('-')
+        .map_or(Some((body, None)), |(c, p)| Some((c, Some(p))))
+    else {
+        return false;
+    };
+    let mut parts = core.split('.');
+    let valid_core = parts
+        .clone()
+        .count()
+        == 3
+        && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if !valid_core {
+        return false;
+    }
+    match pre {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.len() <= 32
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        }
+    }
+}
+
+/// Compare two `vX.Y.Z(-pre)` strings. Returns `true` if `latest > current`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_newer_semver(current: &str, latest: &str) -> bool {
-    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+    let parse = |s: &str| -> Option<((u64, u64, u64), Option<String>)> {
         let core = s.trim().trim_start_matches(['v', 'V']);
-        let main = core.split(['-', '+']).next()?;
-        let mut it = main.split('.');
+        let (nums, pre) = match core.split_once(['-', '+']) {
+            Some((n, rest)) => {
+                let pre_part = if core[n.len()..].starts_with('-') {
+                    Some(rest.split('+').next().unwrap_or("").to_string())
+                } else {
+                    None
+                };
+                (n, pre_part)
+            }
+            None => (core, None),
+        };
+        let mut it = nums.split('.');
         let major = it.next()?.parse().ok()?;
         let minor = it.next().unwrap_or("0").parse().ok()?;
         let patch = it.next().unwrap_or("0").parse().ok()?;
-        Some((major, minor, patch))
+        Some(((major, minor, patch), pre))
     };
     match (parse(current), parse(latest)) {
-        (Some(c), Some(l)) => l > c,
+        (Some((c_num, c_pre)), Some((l_num, l_pre))) => {
+            if l_num != c_num {
+                return l_num > c_num;
+            }
+            match (c_pre, l_pre) {
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(cp), Some(lp)) => lp > cp,
+                (None, None) => false,
+            }
+        }
         _ => false,
     }
 }
 
-/// Fetch the latest GitHub release tag synchronously (call on user button press only).
+/// Fetch the latest GitHub release tag (call from a background thread on user click only).
 pub fn check_latest_release(current_version: &str) -> UpdateCheckResult {
     #[cfg(windows)]
     {
@@ -48,21 +96,19 @@ pub fn check_latest_release(current_version: &str) -> UpdateCheckResult {
                     Ok(v) => v,
                     Err(e) => return UpdateCheckResult::Failed(format!("Invalid response: {e}")),
                 };
-                let url = if parsed
-                    .html_url
-                    .starts_with("https://github.com/termitll/sbx-command-win")
-                {
-                    parsed.html_url
-                } else {
-                    format!("{}/releases/latest", crate::platform_ui::APP_REPO_URL)
-                };
-                if is_newer_semver(current_version, &parsed.tag_name) {
+                let tag = parsed.tag_name.trim();
+                if !is_valid_release_tag(tag) {
+                    return UpdateCheckResult::Failed("Invalid release tag format".to_string());
+                }
+                // Build release URL locally instead of trusting `html_url` from the API JSON.
+                let url = format!("{}/releases/tag/{tag}", crate::platform_ui::APP_REPO_URL);
+                if is_newer_semver(current_version, tag) {
                     UpdateCheckResult::UpdateAvailable {
-                        latest: parsed.tag_name,
+                        latest: tag.to_string(),
                         url,
                     }
                 } else {
-                    UpdateCheckResult::UpToDate(parsed.tag_name)
+                    UpdateCheckResult::UpToDate(tag.to_string())
                 }
             }
             Err(e) => UpdateCheckResult::Failed(e),
@@ -205,15 +251,21 @@ fn fetch_github_latest_json() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer_semver;
+    use super::{is_newer_semver, is_valid_release_tag};
 
     #[test]
     fn compares_semver_tags() {
         assert!(is_newer_semver("0.2.0", "v0.3.0"));
         assert!(is_newer_semver("0.2.0", "0.2.1"));
         assert!(is_newer_semver("0.9.9", "v1.0.0"));
+        assert!(is_newer_semver("0.3.2-rc1", "v0.3.2"));
+        assert!(!is_newer_semver("0.3.2", "v0.3.2-rc1"));
         assert!(!is_newer_semver("0.2.0", "v0.2.0"));
         assert!(!is_newer_semver("0.3.0", "v0.2.9"));
         assert!(!is_newer_semver("0.2.0", "invalid"));
+        assert!(is_valid_release_tag("v0.3.2"));
+        assert!(is_valid_release_tag("v1.0.0-rc.1"));
+        assert!(!is_valid_release_tag("v0.3.2/../../evil"));
+        assert!(!is_valid_release_tag("v0.3.2;whoami"));
     }
 }

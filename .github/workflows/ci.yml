@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         run: rustup update stable --no-self-update && rustup default stable
       - name: Run tests
@@ -28,6 +30,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain (MSVC)
         shell: pwsh
         run: |
@@ -48,7 +52,7 @@ jobs:
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path -LiteralPath $iscc)) {
-            choco install innosetup -y --no-progress
+            choco install innosetup --version 6.7.3 -y --no-progress
           }
       - name: Build Inno Setup installer
         shell: pwsh

@@ -13,12 +13,13 @@ pub fn redact_sensitive(raw: &str) -> String {
         ("USERPROFILE", "<USERPROFILE>"),
         ("HOME", "<HOME>"),
         ("COMPUTERNAME", "<HOST>"),
+        ("USERDOMAIN", "<DOMAIN>"),
         ("USERNAME", "<USER>"),
     ];
     for (var, placeholder) in pairs {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
-            if trimmed.len() >= 2 {
+            if trimmed.len() >= 3 {
                 out = replace_case_insensitive(&out, trimmed, placeholder);
             }
         }
@@ -53,9 +54,21 @@ pub fn open_repo_url() -> Result<(), String> {
     open_allowlisted_url(APP_REPO_URL)
 }
 
+/// Strictly allowlist the repository URL or subpaths under `APP_REPO_URL/`,
+/// rejecting whitespace and ASCII control characters.
+pub fn is_allowlisted_repo_url(url: &str) -> bool {
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    url == APP_REPO_URL
+        || url
+            .strip_prefix(APP_REPO_URL)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Open a release/repository URL strictly allowlisted under `APP_REPO_URL`.
 pub fn open_allowlisted_url(url: &str) -> Result<(), String> {
-    if !url.starts_with(APP_REPO_URL) {
+    if !is_allowlisted_repo_url(url) {
         return Err("Refusing to open non-repository URL".to_string());
     }
     #[cfg(windows)]
@@ -203,7 +216,7 @@ pub fn pick_open_json_path(title: &str) -> Result<Option<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::replace_case_insensitive;
+    use super::{APP_REPO_URL, is_allowlisted_repo_url, replace_case_insensitive};
 
     #[test]
     fn redacts_paths_case_insensitively() {
@@ -212,5 +225,14 @@ mod tests {
         assert!(!got.to_ascii_lowercase().contains("alice"));
         assert!(got.contains("<USERPROFILE>\\AppData\\Roaming"));
         assert!(got.contains("(<USERPROFILE>)"));
+    }
+
+    #[test]
+    fn allowlist_enforces_path_boundary_and_rejects_control_chars() {
+        assert!(is_allowlisted_repo_url(APP_REPO_URL));
+        assert!(is_allowlisted_repo_url(&format!("{APP_REPO_URL}/releases/tag/v0.3.1")));
+        assert!(!is_allowlisted_repo_url(&format!("{APP_REPO_URL}-evil/releases")));
+        assert!(!is_allowlisted_repo_url(&format!("{APP_REPO_URL}/releases foo")));
+        assert!(!is_allowlisted_repo_url(&format!("{APP_REPO_URL}/\nfoo")));
     }
 }
