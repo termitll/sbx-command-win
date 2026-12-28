@@ -3,6 +3,11 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-12-29
+
+### Changed
+- Moved the speaker icon in the bottom bar to the right of the **`Sound`** toggle, right beside the volume slider.
+
 ## [0.3.5] - 2026-12-29
 
 ### Fixed
