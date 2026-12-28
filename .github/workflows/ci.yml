@@ -48,7 +48,7 @@ jobs:
       - name: Generate THIRD_PARTY_LICENSES.txt via cargo-about
         shell: pwsh
         run: |
-          cargo install cargo-about --version 0.9.3 --locked
+          cargo install cargo-about --version 0.9.3 --locked --features cli
           cargo about generate about.hbs -o THIRD_PARTY_LICENSES.txt
       - name: Build release (static CRT)
         shell: pwsh
