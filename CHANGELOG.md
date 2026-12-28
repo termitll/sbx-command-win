@@ -3,6 +3,23 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-12-29
+
+### Added
+- **Full Open-Source Licensing & Compliance:**
+  - Added full **`LICENSE-APACHE`** (`Apache-2.0`) alongside `LICENSE-MIT` to complete the `MIT OR Apache-2.0` dual license.
+  - Added **`THIRD_PARTY_LICENSES.txt`** covering all Windows `x86_64-pc-windows-msvc` dependencies, manual notices (`dpi` `LICENSE-LIBM-MIT`, `harfrust`/`rustybuzz` Microsoft notice, `Unicode-3.0`, Feather/Lucide SVG icon attribution, `Iced-Icons.ttf` provenance note), and explicit `Apache-2.0` selection for `self_cell`.
+  - Automated license verification and notice generation in CI/Release via `cargo-deny 0.22.3` (`deny.toml`) and `cargo-about 0.9.3 --features cli` (`about.toml`, `about.hbs`).
+  - Updated `package-portable.ps1`, `package-installer.ps1`, and `installer/sbx-command-win.iss` to require and bundle `LICENSE-MIT`, `LICENSE-APACHE`, and `THIRD_PARTY_LICENSES.txt`.
+- **About & Governance:**
+  - Added a clickable **Third-Party Licenses** link and a 13-language non-affiliation & trademark disclaimer (Creative, Dolby, DTS/Xperi, ESS, Microsoft) to the **About** tab and expanded the disclaimer in `README.md`.
+  - Added `CONTRIBUTING.md` (DCO v1.1 + GPL boundary policy with `termitll/sbx-command`), `SECURITY.md`, `CODE_OF_CONDUCT.md`, PR/issue templates, `SPDX-License-Identifier: MIT OR Apache-2.0` headers across all `.rs` files, and expanded `.gitignore`.
+
+### Changed
+- Populated `CompanyName`, `LegalCopyright`, and `VersionInfoCopyright` with neutral compatibility descriptions in `app/build.rs` and `installer/sbx-command-win.iss`.
+- Replaced unit-test profile/EQ fixtures in `profiles/src/store.rs` and the fallback `Gaming` curve in `app/src/presets.rs` with synthetic data.
+- Added attribution comments for Feather Icons (`MIT`) / Lucide (`ISC`) in `app/src/icons.rs`.
+
 ## [0.3.3] - 2026-12-28
 
 ### Added
