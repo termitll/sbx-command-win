@@ -259,6 +259,9 @@ struct SbxWinApp {
     committed_device_ctrl: sbx_win_core::DeviceControlState,
     committed_encoders: sbx_win_core::EncoderState,
     committed_cv: sbx_win_core::CrystalVoiceState,
+    committed_dm: sbx_win_core::DirectMonitorState,
+    committed_bm: sbx_win_core::BassManagementState,
+    committed_cal: sbx_win_core::SpeakerCalibratorState,
     last_local_write: Option<Instant>,
     eq_curve_cache: canvas::Cache,
 }
@@ -447,6 +450,9 @@ impl SbxWinApp {
         let committed_device_ctrl = state.device_ctrl.clone();
         let committed_encoders = state.encoders.clone();
         let committed_cv = state.crystal_voice.clone();
+        let committed_dm = state.direct_monitor.clone();
+        let committed_bm = state.bass_mgmt.clone();
+        let committed_cal = state.speaker_cal.clone();
         Self {
             backend,
             state,
@@ -485,6 +491,9 @@ impl SbxWinApp {
             committed_device_ctrl,
             committed_encoders,
             committed_cv,
+            committed_dm,
+            committed_bm,
+            committed_cal,
             last_local_write: None,
             eq_curve_cache: canvas::Cache::new(),
         }
@@ -553,6 +562,9 @@ impl SbxWinApp {
                 self.committed_device_ctrl = self.state.device_ctrl.clone();
                 self.committed_encoders = self.state.encoders.clone();
                 self.committed_cv = self.state.crystal_voice.clone();
+                self.committed_dm = self.state.direct_monitor.clone();
+                self.committed_bm = self.state.bass_mgmt.clone();
+                self.committed_cal = self.state.speaker_cal.clone();
                 if force_qualities || format_changed || self.available_qualities.is_empty() {
                     self.available_qualities = self.backend.supported_qualities();
                 }
@@ -626,8 +638,10 @@ impl SbxWinApp {
 
     fn commit_direct_monitor(&mut self) {
         if let Err(e) = self.backend.apply_direct_monitor(&self.state.direct_monitor) {
+            self.state.direct_monitor = self.committed_dm.clone();
             self.last_error = Some(e.to_string());
         } else {
+            self.committed_dm = self.state.direct_monitor.clone();
             self.mark_local_write();
         }
     }
@@ -650,16 +664,20 @@ impl SbxWinApp {
 
     fn commit_bass_mgmt(&mut self) {
         if let Err(e) = self.backend.apply_bass_mgmt(&self.state.bass_mgmt) {
+            self.state.bass_mgmt = self.committed_bm.clone();
             self.last_error = Some(e.to_string());
         } else {
+            self.committed_bm = self.state.bass_mgmt.clone();
             self.mark_local_write();
         }
     }
 
     fn commit_speaker_cal(&mut self) {
         if let Err(e) = self.backend.apply_speaker_cal(&self.state.speaker_cal) {
+            self.state.speaker_cal = self.committed_cal.clone();
             self.last_error = Some(e.to_string());
         } else {
+            self.committed_cal = self.state.speaker_cal.clone();
             self.mark_local_write();
         }
     }
@@ -2598,23 +2616,35 @@ impl SbxWinApp {
         let locked = self.state.direct_mode.effects_locked();
         let mut col = self.view_alerts(pal).spacing(10);
 
+        let is_speakers = self.state.output_mode == OutputMode::Speakers;
         if locked {
             col = col.push(warn_banner(pal, t.cal_bass_locked));
+        } else if !is_speakers {
+            col = col.push(warn_banner(pal, t.cal_bass_speakers_only));
         }
 
         let bm = &self.state.bass_mgmt;
-        let bm_en = caps.has_bass_mgmt && !locked;
+        let bm_en = caps.has_bass_mgmt && !locked && is_speakers;
+        let xover_ctrl: Element<'_, Message> = if bm_en {
+            slider(10.0..=1000.0, bm.crossover_hz, Message::BmCrossover)
+                .step(1.0_f32)
+                .on_release(Message::CommitBassMgmt)
+                .style(move |_, status| slider_appearance(pal, true, status))
+                .into()
+        } else {
+            progress_bar(10.0..=1000.0, bm.crossover_hz)
+                .length(Length::Fill)
+                .girth(8)
+                .into()
+        };
         col = col.push(card_hero(
             pal,
             column![
                 toggle_line(pal, t.cal_bass_title, bm.enabled, bm_en, Message::BmEnabled),
                 row![
                     text(t.cal_crossover).size(13).color(pal.text_muted).width(150),
-                    slider(10.0..=1000.0, bm.crossover_hz, Message::BmCrossover)
-                        .step(1.0_f32)
-                        .on_release(Message::CommitBassMgmt)
-                        .style(move |_, status| slider_appearance(pal, bm_en, status)),
-                    text(format!("{:.0} Hz", bm.crossover_hz)).size(12.5).color(pal.value_fg).width(64),
+                    xover_ctrl,
+                    text(format!("{:.0} Hz", bm.crossover_hz)).size(12.5).color(if bm_en { pal.value_fg } else { pal.text_muted }).width(64),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
