@@ -558,7 +558,7 @@ mod imp {
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY_ICON;
         nid.hIcon = hicon;
-        let tip: Vec<u16> = "sbx-command-win — Sound Blaster AE-7".encode_utf16().collect();
+        let tip: Vec<u16> = "SBX Command".encode_utf16().collect();
         let len = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..len].copy_from_slice(&tip[..len]);
         nid

@@ -4,7 +4,7 @@ PackageVersion: 0.3.6
 PackageLocale: en-US
 Publisher: termitll
 PublisherUrl: https://github.com/termitll
-PackageName: sbx-command-win
+PackageName: SBX Command
 PackageUrl: https://github.com/termitll/sbx-command-win
 License: MIT OR Apache-2.0
 ShortDescription: Lightweight pure-Rust Windows 11 control center for Creative Sound Blaster AE-series cards.

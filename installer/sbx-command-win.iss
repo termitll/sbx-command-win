@@ -15,19 +15,19 @@
 
 [Setup]
 AppId={{8E5F4B2C-6F1A-4D7E-9A3B-5C1D2E4F6A7B}
-AppName=sbx-command-win
+AppName=SBX Command
 AppVersion={#AppVersion}
-AppVerName=sbx-command-win {#AppVersion}
+AppVerName=SBX Command {#AppVersion}
 AppPublisher=termitll / sbx-command-win contributors
 DefaultDirName={autopf}\sbx-command-win
-DefaultGroupName=sbx-command-win
+DefaultGroupName=SBX Command
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE-MIT
 OutputDir=..\dist
 OutputBaseFilename=sbx-command-win-v{#AppVersion}-win64-setup
 SetupIconFile=..\app\assets\sbx-command-win.ico
 UninstallDisplayIcon={app}\sbx-command-win.exe
-UninstallDisplayName=sbx-command-win {#AppVersion}
+UninstallDisplayName=SBX Command {#AppVersion}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
@@ -38,9 +38,9 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 VersionInfoVersion={#AppVersion}.0
-VersionInfoProductName=sbx-command-win
+VersionInfoProductName=SBX Command
 VersionInfoCopyright=Copyright (c) 2026 termitll and sbx-command-win contributors. MIT OR Apache-2.0.
-VersionInfoDescription=sbx-command-win Setup (Independent audio controller compatible with Sound Blaster AE-series)
+VersionInfoDescription=SBX Command Setup (Independent audio controller compatible with Sound Blaster AE-series)
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -49,8 +49,8 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [CustomMessages]
 english.TaskAutostart=Start automatically with Windows (minimized to tray)
 russian.TaskAutostart=Запускать автоматически вместе с Windows (свёрнутым в трей)
-english.LaunchAfter=Launch sbx-command-win
-russian.LaunchAfter=Запустить sbx-command-win
+english.LaunchAfter=Launch SBX Command
+russian.LaunchAfter=Запустить SBX Command
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -63,9 +63,13 @@ Source: "{#StageDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+Type: files; Name: "{autoprograms}\sbx-command-win.lnk"
+Type: files; Name: "{autodesktop}\sbx-command-win.lnk"
+
 [Icons]
-Name: "{autoprograms}\sbx-command-win"; Filename: "{app}\sbx-command-win.exe"; IconFilename: "{app}\sbx-command-win.exe"
-Name: "{autodesktop}\sbx-command-win"; Filename: "{app}\sbx-command-win.exe"; IconFilename: "{app}\sbx-command-win.exe"; Tasks: desktopicon
+Name: "{autoprograms}\SBX Command"; Filename: "{app}\sbx-command-win.exe"; IconFilename: "{app}\sbx-command-win.exe"
+Name: "{autodesktop}\SBX Command"; Filename: "{app}\sbx-command-win.exe"; IconFilename: "{app}\sbx-command-win.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "sbx-command-win"; ValueData: """{app}\sbx-command-win.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart

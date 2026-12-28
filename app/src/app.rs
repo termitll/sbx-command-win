@@ -582,9 +582,9 @@ impl SbxWinApp {
 
     fn title(&self) -> String {
         if self.no_device_dialog.is_some() {
-            format!("sbx-command-win — {}", i18n::text(self.lang).no_dev_title)
+            format!("SBX Command — {}", i18n::text(self.lang).no_dev_title)
         } else {
-            format!("sbx-command-win — {}", self.state.endpoint_name)
+            format!("SBX Command — {}", self.state.endpoint_name)
         }
     }
 
