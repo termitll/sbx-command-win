@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: termitll.sbx-command-win
-PackageVersion: 0.3.0
+PackageVersion: 0.3.1
 PackageLocale: en-US
 Publisher: termitll
 PublisherUrl: https://github.com/termitll
@@ -18,7 +18,7 @@ Tags:
 Installers:
   - Architecture: x64
     InstallerType: inno
-    InstallerUrl: https://github.com/termitll/sbx-command-win/releases/download/v0.3.0/sbx-command-win-v0.3.0-win64-setup.exe
-    InstallerSha256: A55D5493076E2791273B908710827AA27CCF85AD2170E335C848710A0000894A
+    InstallerUrl: https://github.com/termitll/sbx-command-win/releases/download/v0.3.1/sbx-command-win-v0.3.1-win64-setup.exe
+    InstallerSha256: 
 ManifestType: singleton
 ManifestVersion: 1.6.0
