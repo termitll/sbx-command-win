@@ -69,8 +69,8 @@ flowchart LR
 
 ## Quick Start (Prebuilt Releases)
 Download the latest Windows 11 `x64` artifacts from [GitHub Releases](https://github.com/termitll/sbx-command-win/releases/latest):
-- **`sbx-command-win-v0.3.6-win64-setup.exe`** — Inno Setup 6 installer (EN/RU, per-user default with optional all-users dialog, Start Menu / optional Desktop shortcut, optional autostart, clean uninstall).
-- **`sbx-command-win-v0.3.6-win64-portable.zip`** — portable `.exe` + `README.md` + `LICENSE-MIT` + `LICENSE-APACHE` + `THIRD_PARTY_LICENSES.txt` (static CRT, no installation required).
+- **`sbx-command-win-v0.3.7-win64-setup.exe`** — Inno Setup 6 installer (EN/RU, per-user default with optional all-users dialog, Start Menu / optional Desktop shortcut, optional autostart, clean uninstall).
+- **`sbx-command-win-v0.3.7-win64-portable.zip`** — portable `.exe` + `README.md` + `LICENSE-MIT` + `LICENSE-APACHE` + `THIRD_PARTY_LICENSES.txt` (static CRT, no installation required).
 - **`SHA256SUMS.txt`** — SHA-256 checksums for the installer, portable ZIP, and unpacked executable.
 
 ### CLI Flags & Diagnostics

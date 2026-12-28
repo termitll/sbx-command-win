@@ -3,6 +3,12 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.7] - 2026-12-29
+
+### Changed
+- Set **`SBX Command`** as the user-facing display name in the window title, Start Menu / Desktop shortcuts, installer metadata, uninstall entry, `VERSIONINFO` (`FileDescription`, `ProductName`), tray tooltip, and winget `PackageName` (while keeping `sbx-command-win.exe`, `AppId`, install path, config directory, autostart key, and mutex unchanged for seamless upgrades).
+- Added `[InstallDelete]` rules to `installer/sbx-command-win.iss` to remove old `sbx-command-win.lnk` shortcuts on upgrade.
+
 ## [0.3.6] - 2026-12-29
 
 ### Changed
