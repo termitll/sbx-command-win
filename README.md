@@ -12,7 +12,7 @@
 
 <br/>
 
-<img src="docs/screenshot.png" alt="sbx-command-win pure-Rust iced UI showing Sound Blaster AE-7 SBX Acoustic Engine" width="860" />
+<img src="docs/screenshot.png" alt="sbx-command-win pure-Rust iced UI showing Sound Blaster AE-7 Playback view" width="860" />
 <br/>
 <sub><b>Native Pure-Rust Windows 11 UI (<code>sbx-command-win</code> on <code>iced 0.14</code> + <code>tiny-skia</code>, connected to live AE-7 via <code>ISoundCore</code>)</b></sub>
 
