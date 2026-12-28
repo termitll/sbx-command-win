@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use iced::widget::{
-    Column, Space, button, canvas, column, container, progress_bar, row, rule, scrollable,
-    slider, text, text_input, vertical_slider,
+    Column, Space, button, canvas, column, container, opaque, progress_bar, row, rule, scrollable,
+    slider, stack, text, text_input, vertical_slider,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Font, Length, Size, Subscription, Task, Theme,
@@ -219,12 +219,55 @@ enum Message {
     OpenRepoUrl,
     CheckForUpdates,
     OpenUpdateUrl,
+    // No-device contextual dialog
+    RetryDeviceSearch,
+    DismissNoDeviceDialog,
+    CopyNoDeviceDiagnostics,
+    ExitApp,
+}
+
+#[derive(Debug, Clone)]
+struct NoDeviceDialog {
+    detail: String,
+    seen_endpoints: Vec<String>,
+    selector: Option<String>,
+    retry_count: u32,
+    last_retry_failed: bool,
+    copied_diag: bool,
+}
+
+fn build_no_device_diagnostics(dialog: &NoDeviceDialog) -> String {
+    let mut out = format!(
+        "sbx-command-win v{}\nOS: {} ({})\nStatus: No supported audio card found\nDetail: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        dialog.detail,
+    );
+    if let Some(sel) = &dialog.selector {
+        out.push_str(&format!("Selector: {sel}\n"));
+    }
+    out.push_str(&format!("Retries: {}\n", dialog.retry_count));
+    out.push_str("Detected active render endpoints:\n");
+    if dialog.seen_endpoints.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for name in &dialog.seen_endpoints {
+            out.push_str(&format!("  - {name}\n"));
+        }
+    }
+    redact_sensitive(&out)
 }
 
 struct SbxWinApp {
     backend: Box<dyn Ae7Backend>,
     state: Ae7State,
     settings: AppSettings,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    device_selector: Option<String>,
+    no_device_dialog: Option<NoDeviceDialog>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    no_device_mode: bool,
     hotkey_draft: HotkeyBindings,
     new_rule_exe: String,
     active_rule_exe: Option<String>,
@@ -373,6 +416,10 @@ impl SbxWinApp {
         mock_model: Option<CardModel>,
     ) -> Self {
         let mut last_error = None;
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut no_device_dialog = None;
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut no_device_mode = false;
         let sim_model = mock_model.unwrap_or(CardModel::Ae7);
         let mut backend: Box<dyn Ae7Backend> = if force_mock {
             Box::new(MockBackend::with_model(sim_model))
@@ -381,6 +428,23 @@ impl SbxWinApp {
             {
                 match sbx_win_core::win::WinAe7Backend::open_with_selector(device_selector.as_deref()) {
                     Ok(b) => Box::new(b),
+                    Err(sbx_win_core::BackendError::DeviceNotFound(detail)) => {
+                        let seen_endpoints =
+                            sbx_win_core::win::WinAe7Backend::list_unmatched_render_names();
+                        eprintln!(
+                            "[sbx-command-win] No supported card found ({detail}); showing dialog."
+                        );
+                        no_device_dialog = Some(NoDeviceDialog {
+                            detail,
+                            seen_endpoints,
+                            selector: device_selector.clone(),
+                            retry_count: 0,
+                            last_retry_failed: false,
+                            copied_diag: false,
+                        });
+                        no_device_mode = true;
+                        Box::new(MockBackend::with_model(sim_model))
+                    }
                     Err(e) => {
                         eprintln!("[sbx-command-win] Live backend unavailable ({e}); falling back to mock.");
                         last_error = Some(e.to_string());
@@ -390,7 +454,6 @@ impl SbxWinApp {
             }
             #[cfg(not(windows))]
             {
-                let _ = device_selector;
                 Box::new(MockBackend::with_model(sim_model))
             }
         };
@@ -457,6 +520,9 @@ impl SbxWinApp {
             backend,
             state,
             settings,
+            device_selector,
+            no_device_dialog,
+            no_device_mode,
             hotkey_draft,
             new_rule_exe: String::new(),
             active_rule_exe: None,
@@ -508,7 +574,11 @@ impl SbxWinApp {
     }
 
     fn title(&self) -> String {
-        format!("sbx-command-win — {}", self.state.endpoint_name)
+        if self.no_device_dialog.is_some() {
+            format!("sbx-command-win — {}", i18n::text(self.lang).no_dev_title)
+        } else {
+            format!("sbx-command-win — {}", self.state.endpoint_name)
+        }
     }
 
     fn theme(&self) -> Theme {
@@ -873,6 +943,25 @@ impl SbxWinApp {
             .or(if self.eq_presets.is_empty() { None } else { Some(0) });
     }
 
+    #[cfg(windows)]
+    fn try_attach_live_backend(&mut self) -> Result<(), sbx_win_core::BackendError> {
+        let new_backend =
+            sbx_win_core::win::WinAe7Backend::open_with_selector(self.device_selector.as_deref())?;
+        self.backend = Box::new(new_backend);
+        self.available_devices = sbx_win_core::win::WinAe7Backend::list_devices().unwrap_or_default();
+        self.refresh_snapshot_inner(true);
+        self.reload_presets_for_active_model();
+        self.profile_picker_open = false;
+        self.eq_picker_open = false;
+        self.profile_filter.clear();
+        self.eq_filter.clear();
+        self.no_device_dialog = None;
+        self.no_device_mode = false;
+        self.last_error = None;
+        self.sync_tray();
+        Ok(())
+    }
+
     fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::SelectTab(tab) => self.tab = tab,
@@ -940,7 +1029,13 @@ impl SbxWinApp {
                     let _ = id;
                 }
             }
-            Message::Refresh => self.refresh_snapshot_inner(true),
+            Message::Refresh => {
+                #[cfg(windows)]
+                if self.no_device_mode && self.try_attach_live_backend().is_ok() {
+                    return Task::none();
+                }
+                self.refresh_snapshot_inner(true);
+            }
             Message::Tick => {
                 self.tick_counter = self.tick_counter.wrapping_add(1);
                 let mut tasks = Vec::new();
@@ -1651,6 +1746,56 @@ impl SbxWinApp {
                     self.last_error = Some(e);
                 }
             }
+            Message::RetryDeviceSearch => {
+                #[cfg(windows)]
+                {
+                    match self.try_attach_live_backend() {
+                        Ok(()) => {}
+                        Err(sbx_win_core::BackendError::DeviceNotFound(detail)) => {
+                            let seen =
+                                sbx_win_core::win::WinAe7Backend::list_unmatched_render_names();
+                            if let Some(dialog) = &mut self.no_device_dialog {
+                                dialog.detail = detail;
+                                dialog.seen_endpoints = seen;
+                                dialog.retry_count = dialog.retry_count.saturating_add(1);
+                                dialog.last_retry_failed = true;
+                                dialog.copied_diag = false;
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(dialog) = &mut self.no_device_dialog {
+                                dialog.detail = e.to_string();
+                                dialog.retry_count = dialog.retry_count.saturating_add(1);
+                                dialog.last_retry_failed = true;
+                                dialog.copied_diag = false;
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    if let Some(dialog) = &mut self.no_device_dialog {
+                        dialog.retry_count = dialog.retry_count.saturating_add(1);
+                        dialog.last_retry_failed = true;
+                        dialog.copied_diag = false;
+                    }
+                }
+            }
+            Message::DismissNoDeviceDialog => {
+                self.no_device_dialog = None;
+                self.last_error = None;
+            }
+            Message::CopyNoDeviceDiagnostics => {
+                if let Some(dialog) = &mut self.no_device_dialog {
+                    let report = build_no_device_diagnostics(dialog);
+                    dialog.copied_diag = true;
+                    return clipboard::write(report);
+                }
+            }
+            Message::ExitApp => {
+                self.tray.take();
+                return iced::exit();
+            }
         }
         Task::none()
     }
@@ -1684,10 +1829,20 @@ impl SbxWinApp {
         let pal = Palette::for_mode(self.is_dark());
         let t = i18n::text(self.lang);
 
-        let left_slot: Element<'_, Message> = if let Some(err) = &self.last_error {
-            text(err.as_str()).size(12).color(pal.warn_fg).into()
+        let left_slot: Element<'_, Message> = if self.no_device_dialog.is_some() {
+            Space::new().width(Length::Fill).into()
+        } else if let Some(err) = &self.last_error {
+            text(err.as_str())
+                .size(12)
+                .color(pal.warn_fg)
+                .wrapping(text::Wrapping::None)
+                .into()
         } else if let Some(notice) = &self.status_notice {
-            text(notice.as_str()).size(12).color(pal.text_muted).into()
+            text(notice.as_str())
+                .size(12)
+                .color(pal.text_muted)
+                .wrapping(text::Wrapping::None)
+                .into()
         } else {
             Space::new().width(Length::Fill).into()
         };
@@ -1800,25 +1955,42 @@ impl SbxWinApp {
             None
         };
 
-        let (badge_txt, badge_bg, badge_fg) = match self.backend.kind() {
-            BackendKind::WindowsSoundCore if self.state.card_model.is_verified() => {
-                ("ISoundCore", pal.ok_bg, pal.ok_fg)
-            }
-            BackendKind::WindowsSoundCore => ("ISoundCore • Exp.", pal.warn_bg, pal.warn_fg),
-            BackendKind::WindowsCoreAudioOnly => (t.readonly_badge, pal.warn_bg, pal.warn_fg),
-            BackendKind::Mock => (t.simulator_badge, pal.info_bg, pal.info_fg),
-        };
-        let mode_txt = if self.state.direct_mode.is_direct() {
-            "Direct Stereo • 2ch"
-        } else {
-            "DSP"
-        };
-        let api_txt = if self.state.sound_core_attached {
-            "CtxHdC64"
-        } else {
-            "Core Audio"
-        };
-        let card_title = self.state.card_model.display_name().to_ascii_uppercase();
+        let (badge_txt, badge_bg, badge_fg, card_title, sub_meta) =
+            if self.no_device_dialog.is_some() {
+                (
+                    t.no_dev_badge,
+                    pal.warn_bg,
+                    pal.warn_fg,
+                    "SOUND BLASTER".to_string(),
+                    t.no_dev_subtitle.to_string(),
+                )
+            } else {
+                let (bt, bb, bf) = match self.backend.kind() {
+                    BackendKind::WindowsSoundCore if self.state.card_model.is_verified() => {
+                        ("ISoundCore", pal.ok_bg, pal.ok_fg)
+                    }
+                    BackendKind::WindowsSoundCore => ("ISoundCore • Exp.", pal.warn_bg, pal.warn_fg),
+                    BackendKind::WindowsCoreAudioOnly => (t.readonly_badge, pal.warn_bg, pal.warn_fg),
+                    BackendKind::Mock => (t.simulator_badge, pal.info_bg, pal.info_fg),
+                };
+                let mode_txt = if self.state.direct_mode.is_direct() {
+                    "Direct Stereo • 2ch"
+                } else {
+                    "DSP"
+                };
+                let api_txt = if self.state.sound_core_attached {
+                    "CtxHdC64"
+                } else {
+                    "Core Audio"
+                };
+                (
+                    bt,
+                    bb,
+                    bf,
+                    self.state.card_model.display_name().to_ascii_uppercase(),
+                    format!("{mode_txt} • {api_txt}"),
+                )
+            };
         let brand_card = container(
             column![
                 row![
@@ -1828,7 +2000,7 @@ impl SbxWinApp {
                 .spacing(8)
                 .align_y(Alignment::Center),
                 badge(badge_txt, badge_bg, badge_fg),
-                text(format!("{mode_txt} • {api_txt}")).size(11).color(pal.text_muted),
+                text(sub_meta).size(11).color(pal.text_muted),
             ]
             .spacing(6),
         )
@@ -1945,7 +2117,22 @@ impl SbxWinApp {
         if let Some(drawer) = picker_drawer {
             root_col = root_col.push(drawer).push(hdivider());
         }
-        root_col = root_col.push(body).push(hdivider()).push(footer);
+        let main_area: Element<'_, Message> = {
+            let under: Element<'_, Message> = column![body, hdivider(), footer]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+            if let Some(dialog) = &self.no_device_dialog {
+                let overlay = self.view_no_device_modal(pal, dialog);
+                stack![under, overlay]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                under
+            }
+        };
+        root_col = root_col.push(main_area);
 
         container(root_col)
             .width(Length::Fill)
@@ -1955,6 +2142,143 @@ impl SbxWinApp {
                 ..Default::default()
             })
             .into()
+    }
+
+    fn view_no_device_modal<'a>(
+        &'a self,
+        pal: Palette,
+        dialog: &'a NoDeviceDialog,
+    ) -> Element<'a, Message> {
+        let t = i18n::text(self.lang);
+        let backdrop_color = if pal.dark {
+            Color { r: 0.02, g: 0.03, b: 0.05, a: 0.78 }
+        } else {
+            Color { r: 0.09, g: 0.13, b: 0.20, a: 0.45 }
+        };
+
+        let detected_list: Element<'_, Message> = if dialog.seen_endpoints.is_empty() {
+            text(t.no_dev_detected_none).size(12).color(pal.text_muted).into()
+        } else {
+            let mut items = column![].spacing(4);
+            for name in &dialog.seen_endpoints {
+                items = items.push(text(format!("• {name}")).size(12).color(pal.text_primary));
+            }
+            container(scrollable(items).width(Length::Fill))
+                .max_height(132.0)
+                .width(Length::Fill)
+                .into()
+        };
+
+        let mut content = column![
+            row![
+                icons::icon(icons::APP_ICON_SVG, 30.0, None),
+                column![
+                    text(t.no_dev_title).size(16.5).color(pal.text_primary),
+                    text(t.no_dev_subtitle).size(12).color(pal.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                badge(t.no_dev_badge, pal.warn_bg, pal.warn_fg),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            rule::horizontal(1.0).style(move |_| rule::Style {
+                color: pal.border,
+                radius: border::Radius::default(),
+                fill_mode: rule::FillMode::Full,
+                snap: true,
+            }),
+            text(t.no_dev_desc).size(12.5).color(pal.text_primary),
+            container(
+                column![
+                    text(t.no_dev_supported_label).size(11.5).color(pal.text_muted),
+                    text("AE-7 (verified), AE-5 Plus / AE-5 / AE-3 / AE-9 / AE-9PE (exp.), Z / Z SE / Zx / ZxR / Recon3D (exp.)")
+                        .size(12)
+                        .color(pal.text_primary),
+                ]
+                .spacing(4),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg)),
+                border: Border {
+                    color: pal.border,
+                    width: 1.0,
+                    radius: border::radius(8.0),
+                },
+                ..Default::default()
+            }),
+            container(
+                column![
+                    text(t.no_dev_detected_label).size(11.5).color(pal.text_muted),
+                    detected_list,
+                ]
+                .spacing(6),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg)),
+                border: Border {
+                    color: pal.border,
+                    width: 1.0,
+                    radius: border::radius(8.0),
+                },
+                ..Default::default()
+            }),
+        ]
+        .spacing(12);
+
+        if let Some(sel) = &dialog.selector {
+            content = content.push(
+                text(format!("{}: {sel}", t.no_dev_selector_label))
+                    .size(11.5)
+                    .color(pal.text_muted),
+            );
+        }
+
+        if dialog.last_retry_failed {
+            content = content.push(warn_banner(
+                pal,
+                format!("{} (#{})", t.no_dev_retry_failed, dialog.retry_count),
+            ));
+        }
+        if dialog.copied_diag {
+            content = content.push(badge(t.logs_status_copied, pal.ok_bg, pal.ok_fg));
+        }
+
+        content = content.push(
+            row![
+                action_button(pal, t.no_dev_retry, true, true, Message::RetryDeviceSearch),
+                action_button(pal, t.no_dev_demo, false, true, Message::DismissNoDeviceDialog),
+                action_button(
+                    pal,
+                    t.no_dev_copy_diag,
+                    false,
+                    true,
+                    Message::CopyNoDeviceDiagnostics,
+                ),
+                Space::new().width(Length::Fill),
+                action_button(pal, t.no_dev_exit, false, true, Message::ExitApp),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+
+        let modal = container(card_hero(pal, content))
+            .max_width(640.0)
+            .width(Length::Fill);
+
+        opaque(
+            container(modal)
+                .center(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(backdrop_color)),
+                    ..Default::default()
+                }),
+        )
     }
 
     fn view_alerts<'a>(&'a self, pal: Palette) -> Column<'a, Message> {
@@ -3048,4 +3372,64 @@ fn selector_drawer<'a>(
         ..Default::default()
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_device_diagnostics_lists_endpoints_and_selector() {
+        let dialog = NoDeviceDialog {
+            detail: "No active supported Sound Blaster Render endpoint found.".to_string(),
+            seen_endpoints: vec![
+                "Speakers (fifine Ampli3)".to_string(),
+                "Realtek Digital Output".to_string(),
+            ],
+            selector: Some("ae7".to_string()),
+            retry_count: 2,
+            last_retry_failed: true,
+            copied_diag: false,
+        };
+        let report = build_no_device_diagnostics(&dialog);
+        assert!(report.contains("No supported audio card found"));
+        assert!(report.contains("Selector: ae7"));
+        assert!(report.contains("Retries: 2"));
+        assert!(report.contains("Speakers (fifine Ampli3)"));
+        assert!(report.contains("Realtek Digital Output"));
+
+        let empty = NoDeviceDialog {
+            detail: "none".to_string(),
+            seen_endpoints: Vec::new(),
+            selector: None,
+            retry_count: 0,
+            last_retry_failed: false,
+            copied_diag: false,
+        };
+        assert!(build_no_device_diagnostics(&empty).contains("(none)"));
+    }
+
+    #[test]
+    fn all_13_locales_have_no_device_dialog_strings() {
+        for lang in Lang::ALL {
+            let t = i18n::text(lang);
+            for s in [
+                t.no_dev_badge,
+                t.no_dev_title,
+                t.no_dev_subtitle,
+                t.no_dev_desc,
+                t.no_dev_supported_label,
+                t.no_dev_detected_label,
+                t.no_dev_detected_none,
+                t.no_dev_selector_label,
+                t.no_dev_retry,
+                t.no_dev_retry_failed,
+                t.no_dev_demo,
+                t.no_dev_copy_diag,
+                t.no_dev_exit,
+            ] {
+                assert!(!s.trim().is_empty(), "empty no_dev string for {lang:?}");
+            }
+        }
+    }
 }

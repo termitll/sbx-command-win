@@ -34,6 +34,11 @@ impl WinAe7Backend {
         list_ae_devices()
     }
 
+    pub fn list_unmatched_render_names() -> Vec<String> {
+        let _com = ComGuard::init_sta();
+        core_audio::list_render_endpoint_names()
+    }
+
     pub fn open() -> BackendResult<Self> {
         Self::open_with_selector(None)
     }

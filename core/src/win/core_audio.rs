@@ -306,13 +306,29 @@ pub fn list_ae_devices() -> BackendResult<Vec<DeviceInfo>> {
         .collect())
 }
 
+/// Return non-empty friendly names of active Render endpoints that did not match supported models.
+pub fn list_render_endpoint_names() -> Vec<String> {
+    enumerate_ae_endpoints()
+        .map(|(_, seen)| seen.into_iter().filter(|n| !n.trim().is_empty()).collect())
+        .unwrap_or_default()
+}
+
 /// Locate the preferred supported Sound Blaster endpoint, optionally filtered by endpoint ID or model code.
 pub fn find_ae_endpoint(selector: Option<&str>) -> BackendResult<CoreAudioEndpoint> {
     let (endpoints, seen_names) = enumerate_ae_endpoints()?;
     if endpoints.is_empty() {
+        let non_empty: Vec<&str> = seen_names
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !n.trim().is_empty())
+            .collect();
+        let seen = if non_empty.is_empty() {
+            "none".to_string()
+        } else {
+            non_empty.join(", ")
+        };
         return Err(BackendError::DeviceNotFound(format!(
-            "No active Sound Blaster AE-series Render endpoint found. Seen: {}",
-            seen_names.join(", ")
+            "No active supported Sound Blaster Render endpoint found. Seen: {seen}"
         )));
     }
     if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {

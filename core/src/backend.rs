@@ -42,7 +42,7 @@ pub enum BackendError {
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DeviceNotFound(msg) => write!(f, "AE-7 endpoint not found: {msg}"),
+            Self::DeviceNotFound(msg) => write!(f, "Supported audio card not found: {msg}"),
             Self::NotSupported(msg) => write!(f, "Not supported by active backend: {msg}"),
             Self::LockedInDirectMode(op) => {
                 write!(f, "{op} is unavailable while Direct Mode is ON")

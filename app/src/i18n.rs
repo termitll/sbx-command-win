@@ -158,6 +158,20 @@ pub struct Text {
     pub logs_status_ready: &'static str,
     pub logs_status_copied: &'static str,
     pub logs_status_saved: &'static str,
+
+    pub no_dev_badge: &'static str,
+    pub no_dev_title: &'static str,
+    pub no_dev_subtitle: &'static str,
+    pub no_dev_desc: &'static str,
+    pub no_dev_supported_label: &'static str,
+    pub no_dev_detected_label: &'static str,
+    pub no_dev_detected_none: &'static str,
+    pub no_dev_selector_label: &'static str,
+    pub no_dev_retry: &'static str,
+    pub no_dev_retry_failed: &'static str,
+    pub no_dev_demo: &'static str,
+    pub no_dev_copy_diag: &'static str,
+    pub no_dev_exit: &'static str,
 }
 
 pub fn text(lang: Lang) -> &'static Text {
@@ -252,6 +266,19 @@ static EN: Text = Text {
     logs_status_empty: "Click 'Collect Logs' to build a diagnostic report.",
     logs_status_ready: "Diagnostic report collected and ready.",
     logs_status_copied: "Log report copied to clipboard.", logs_status_saved: "Log report saved to file.",
+    no_dev_badge: "Not found",
+    no_dev_title: "No Supported Audio Card Found",
+    no_dev_subtitle: "No active Creative Sound Blaster device detected",
+    no_dev_desc: "Check that the card is installed, the official Creative driver is active, and its playback device is enabled in Windows Sound settings.",
+    no_dev_supported_label: "Supported models",
+    no_dev_detected_label: "Detected Windows playback devices",
+    no_dev_detected_none: "No active playback devices found.",
+    no_dev_selector_label: "Device filter",
+    no_dev_retry: "Retry",
+    no_dev_retry_failed: "Still no supported audio card found.",
+    no_dev_demo: "Demo Mode",
+    no_dev_copy_diag: "Copy Diagnostics",
+    no_dev_exit: "Exit",
 };
 
 static DE: Text = Text {
@@ -322,6 +349,19 @@ static DE: Text = Text {
     logs_collect_btn: "Logs sammeln", logs_save_btn: "In Datei speichern...", logs_copy_btn: "Kopieren",
     logs_status_empty: "Klicken Sie auf „Logs sammeln“.", logs_status_ready: "Diagnosebericht ist bereit.",
     logs_status_copied: "In Zwischenablage kopiert.", logs_status_saved: "In Datei gespeichert.",
+    no_dev_badge: "Nicht gefunden",
+    no_dev_title: "Keine unterstützte Soundkarte gefunden",
+    no_dev_subtitle: "Kein aktives Creative Sound Blaster-Gerät erkannt",
+    no_dev_desc: "Prüfen Sie, ob die Karte eingebaut ist, der offizielle Creative-Treiber aktiv ist und das Wiedergabegerät in Windows aktiviert wurde.",
+    no_dev_supported_label: "Unterstützte Modelle",
+    no_dev_detected_label: "Erkannte Windows-Wiedergabegeräte",
+    no_dev_detected_none: "Keine aktiven Wiedergabegeräte gefunden.",
+    no_dev_selector_label: "Gerätefilter",
+    no_dev_retry: "Erneut suchen",
+    no_dev_retry_failed: "Weiterhin keine unterstützte Soundkarte gefunden.",
+    no_dev_demo: "Demo-Modus",
+    no_dev_copy_diag: "Diagnose kopieren",
+    no_dev_exit: "Beenden",
 };
 
 static ES: Text = Text {
@@ -392,6 +432,19 @@ static ES: Text = Text {
     logs_collect_btn: "Recopilar logs", logs_save_btn: "Guardar en archivo...", logs_copy_btn: "Copiar",
     logs_status_empty: "Pulse «Recopilar logs».", logs_status_ready: "Informe listo.",
     logs_status_copied: "Copiado al portapapeles.", logs_status_saved: "Guardado en archivo.",
+    no_dev_badge: "No encontrada",
+    no_dev_title: "No se encontró tarjeta de audio compatible",
+    no_dev_subtitle: "No se detectó ningún dispositivo Creative Sound Blaster activo",
+    no_dev_desc: "Comprueba que la tarjeta esté instalada, el controlador oficial de Creative activo y el dispositivo de reproducción habilitado en Windows.",
+    no_dev_supported_label: "Modelos compatibles",
+    no_dev_detected_label: "Dispositivos de reproducción detectados",
+    no_dev_detected_none: "No se encontraron dispositivos de reproducción activos.",
+    no_dev_selector_label: "Filtro de dispositivo",
+    no_dev_retry: "Reintentar",
+    no_dev_retry_failed: "Sigue sin encontrarse una tarjeta compatible.",
+    no_dev_demo: "Modo demo",
+    no_dev_copy_diag: "Copiar diagnóstico",
+    no_dev_exit: "Salir",
 };
 
 static FR: Text = Text {
@@ -462,6 +515,19 @@ static FR: Text = Text {
     logs_collect_btn: "Collecter", logs_save_btn: "Enregistrer...", logs_copy_btn: "Copier",
     logs_status_empty: "Cliquez sur « Collecter ».", logs_status_ready: "Rapport prêt.",
     logs_status_copied: "Copié.", logs_status_saved: "Enregistré.",
+    no_dev_badge: "Introuvable",
+    no_dev_title: "Aucune carte son compatible détectée",
+    no_dev_subtitle: "Aucun périphérique Creative Sound Blaster actif détecté",
+    no_dev_desc: "Vérifiez que la carte est installée, que le pilote officiel Creative est actif et que le périphérique de lecture est activé dans Windows.",
+    no_dev_supported_label: "Modèles pris en charge",
+    no_dev_detected_label: "Périphériques de lecture détectés",
+    no_dev_detected_none: "Aucun périphérique de lecture actif trouvé.",
+    no_dev_selector_label: "Filtre périphérique",
+    no_dev_retry: "Réessayer",
+    no_dev_retry_failed: "Toujours aucune carte son compatible trouvée.",
+    no_dev_demo: "Mode démo",
+    no_dev_copy_diag: "Copier le diagnostic",
+    no_dev_exit: "Quitter",
 };
 
 static IT: Text = Text {
@@ -532,6 +598,19 @@ static IT: Text = Text {
     logs_collect_btn: "Raccogli log", logs_save_btn: "Salva su file...", logs_copy_btn: "Copia",
     logs_status_empty: "Premi «Raccogli log».", logs_status_ready: "Report pronto.",
     logs_status_copied: "Copiato.", logs_status_saved: "Salvato.",
+    no_dev_badge: "Non trovata",
+    no_dev_title: "Nessuna scheda audio supportata trovata",
+    no_dev_subtitle: "Nessun dispositivo Creative Sound Blaster attivo rilevato",
+    no_dev_desc: "Verifica che la scheda sia installata, il driver ufficiale Creative sia attivo e il dispositivo di riproduzione sia abilitato in Windows.",
+    no_dev_supported_label: "Modelli supportati",
+    no_dev_detected_label: "Dispositivi di riproduzione rilevati",
+    no_dev_detected_none: "Nessun dispositivo di riproduzione attivo trovato.",
+    no_dev_selector_label: "Filtro dispositivo",
+    no_dev_retry: "Riprova",
+    no_dev_retry_failed: "Nessuna scheda audio supportata ancora trovata.",
+    no_dev_demo: "Modalità demo",
+    no_dev_copy_diag: "Copia diagnostica",
+    no_dev_exit: "Esci",
 };
 
 static ZH_CN: Text = Text {
@@ -602,6 +681,19 @@ static ZH_CN: Text = Text {
     logs_collect_btn: "收集日志", logs_save_btn: "保存到文件...", logs_copy_btn: "复制",
     logs_status_empty: "点击“收集日志”生成报告。", logs_status_ready: "报告已就绪。",
     logs_status_copied: "已复制到剪贴板。", logs_status_saved: "已保存到文件。",
+    no_dev_badge: "未找到",
+    no_dev_title: "未找到受支持的声卡",
+    no_dev_subtitle: "未检测到活动的 Creative Sound Blaster 设备",
+    no_dev_desc: "请检查声卡是否已安装、官方 Creative 驱动是否正常启用，以及播放设备是否已在 Windows 声音设置中开启。",
+    no_dev_supported_label: "支持的型号",
+    no_dev_detected_label: "已检测到的 Windows 播放设备",
+    no_dev_detected_none: "未找到活动的播放设备。",
+    no_dev_selector_label: "设备筛选",
+    no_dev_retry: "重试",
+    no_dev_retry_failed: "仍未检测到受支持的声卡。",
+    no_dev_demo: "演示模式",
+    no_dev_copy_diag: "复制诊断信息",
+    no_dev_exit: "退出",
 };
 
 static ZH_TW: Text = Text {
@@ -672,6 +764,19 @@ static ZH_TW: Text = Text {
     logs_collect_btn: "收集記錄", logs_save_btn: "儲存檔案...", logs_copy_btn: "複製",
     logs_status_empty: "點擊「收集記錄」建立報告。", logs_status_ready: "報告已就緒。",
     logs_status_copied: "已複製。", logs_status_saved: "已儲存。",
+    no_dev_badge: "未找到",
+    no_dev_title: "未找到支援的音效卡",
+    no_dev_subtitle: "未偵測到使用中的 Creative Sound Blaster 裝置",
+    no_dev_desc: "請確認音效卡已安裝、官方 Creative 驅動程式已啟用，且播放裝置已在 Windows 音效設定中開啟。",
+    no_dev_supported_label: "支援的型號",
+    no_dev_detected_label: "已偵測的 Windows 播放裝置",
+    no_dev_detected_none: "未找到使用中的播放裝置。",
+    no_dev_selector_label: "裝置篩選",
+    no_dev_retry: "重試",
+    no_dev_retry_failed: "仍未找到支援的音效卡。",
+    no_dev_demo: "示範模式",
+    no_dev_copy_diag: "複製診斷資訊",
+    no_dev_exit: "結束",
 };
 
 static JA: Text = Text {
@@ -742,6 +847,19 @@ static JA: Text = Text {
     logs_collect_btn: "ログ収集", logs_save_btn: "ファイルに保存...", logs_copy_btn: "コピー",
     logs_status_empty: "「ログ収集」をクリックしてください。", logs_status_ready: "準備完了。",
     logs_status_copied: "コピーしました。", logs_status_saved: "保存しました。",
+    no_dev_badge: "未検出",
+    no_dev_title: "対応サウンドカードが見つかりません",
+    no_dev_subtitle: "有効な Creative Sound Blaster デバイスが検出されませんでした",
+    no_dev_desc: "カードが装着され、公式 Creative ドライバーが有効で、Windows のサウンド設定で再生デバイスが有効になっていることを確認してください。",
+    no_dev_supported_label: "対応モデル",
+    no_dev_detected_label: "検出された Windows 再生デバイス",
+    no_dev_detected_none: "有効な再生デバイスが見つかりませんでした。",
+    no_dev_selector_label: "デバイスフィルター",
+    no_dev_retry: "再試行",
+    no_dev_retry_failed: "対応サウンドカードは引き続き見つかりませんでした。",
+    no_dev_demo: "デモモード",
+    no_dev_copy_diag: "診断情報をコピー",
+    no_dev_exit: "終了",
 };
 
 static KO: Text = Text {
@@ -812,6 +930,19 @@ static KO: Text = Text {
     logs_collect_btn: "로그 수집", logs_save_btn: "파일로 저장...", logs_copy_btn: "복사",
     logs_status_empty: "‘로그 수집’을 클릭하세요.", logs_status_ready: "보고서 준비 완료.",
     logs_status_copied: "복사되었습니다.", logs_status_saved: "저장되었습니다.",
+    no_dev_badge: "찾을 수 없음",
+    no_dev_title: "지원되는 사운드 카드를 찾을 수 없습니다",
+    no_dev_subtitle: "활성화된 Creative Sound Blaster 장치가 감지되지 않았습니다",
+    no_dev_desc: "카드가 장착되어 있고 공식 Creative 드라이버가 활성화되어 있으며 Windows 소리 설정에서 재생 장치가 켜져 있는지 확인하세요.",
+    no_dev_supported_label: "지원 모델",
+    no_dev_detected_label: "감지된 Windows 재생 장치",
+    no_dev_detected_none: "활성화된 재생 장치가 없습니다.",
+    no_dev_selector_label: "장치 필터",
+    no_dev_retry: "다시 시도",
+    no_dev_retry_failed: "지원되는 사운드 카드를 아직 찾을 수 없습니다.",
+    no_dev_demo: "데모 모드",
+    no_dev_copy_diag: "진단 정보 복사",
+    no_dev_exit: "종료",
 };
 
 static PL: Text = Text {
@@ -882,6 +1013,19 @@ static PL: Text = Text {
     logs_collect_btn: "Zbierz logi", logs_save_btn: "Zapisz do pliku...", logs_copy_btn: "Kopiuj",
     logs_status_empty: "Kliknij „Zbierz logi”.", logs_status_ready: "Raport gotowy.",
     logs_status_copied: "Skopiowano.", logs_status_saved: "Zapisano.",
+    no_dev_badge: "Nie znaleziono",
+    no_dev_title: "Nie znaleziono obsługiwanej karty dźwiękowej",
+    no_dev_subtitle: "Nie wykryto aktywnego urządzenia Creative Sound Blaster",
+    no_dev_desc: "Sprawdź, czy karta jest zainstalowana, oficjalny sterownik Creative jest aktywny, a urządzenie odtwarzania jest włączone w systemie Windows.",
+    no_dev_supported_label: "Obsługiwane modele",
+    no_dev_detected_label: "Wykryte urządzenia odtwarzania Windows",
+    no_dev_detected_none: "Nie znaleziono aktywnych urządzeń odtwarzania.",
+    no_dev_selector_label: "Filtr urządzenia",
+    no_dev_retry: "Spróbuj ponownie",
+    no_dev_retry_failed: "Nadal nie znaleziono obsługiwanej karty.",
+    no_dev_demo: "Tryb demo",
+    no_dev_copy_diag: "Kopiuj diagnostykę",
+    no_dev_exit: "Zakończ",
 };
 
 static RU: Text = Text {
@@ -958,6 +1102,19 @@ static RU: Text = Text {
     logs_status_empty: "Нажмите «Собрать логи» для формирования отчёта.",
     logs_status_ready: "Отчёт диагностики собран и готов.",
     logs_status_copied: "Отчёт скопирован в буфер обмена.", logs_status_saved: "Отчёт сохранён в файл.",
+    no_dev_badge: "Не найдена",
+    no_dev_title: "Поддерживаемая аудиокарта не найдена",
+    no_dev_subtitle: "Активная карта Creative Sound Blaster не обнаружена",
+    no_dev_desc: "Убедитесь, что карта установлена, активен официальный драйвер Creative, а устройство воспроизведения включено в параметрах звука Windows.",
+    no_dev_supported_label: "Поддерживаемые модели",
+    no_dev_detected_label: "Обнаруженные аудиовыходы Windows",
+    no_dev_detected_none: "Активные устройства воспроизведения не найдены.",
+    no_dev_selector_label: "Фильтр устройства",
+    no_dev_retry: "Повторить поиск",
+    no_dev_retry_failed: "Поддерживаемая аудиокарта по-прежнему не найдена.",
+    no_dev_demo: "Демо-режим",
+    no_dev_copy_diag: "Скопировать диагностику",
+    no_dev_exit: "Выход",
 };
 
 static NL: Text = Text {
@@ -1028,6 +1185,19 @@ static NL: Text = Text {
     logs_collect_btn: "Logs verzamelen", logs_save_btn: "Opslaan...", logs_copy_btn: "Kopiëren",
     logs_status_empty: "Klik op ‘Logs verzamelen’.", logs_status_ready: "Rapport gereed.",
     logs_status_copied: "Gekopieerd.", logs_status_saved: "Opgeslagen.",
+    no_dev_badge: "Niet gevonden",
+    no_dev_title: "Geen ondersteunde geluidskaart gevonden",
+    no_dev_subtitle: "Geen actief Creative Sound Blaster-apparaat gedetecteerd",
+    no_dev_desc: "Controleer of de kaart is geplaatst, de officiële Creative-driver actief is en het afspeelapparaat in Windows is ingeschakeld.",
+    no_dev_supported_label: "Ondersteunde modellen",
+    no_dev_detected_label: "Gedetecteerde Windows-afspeelapparaten",
+    no_dev_detected_none: "Geen actieve afspeelapparaten gevonden.",
+    no_dev_selector_label: "Apparaatfilter",
+    no_dev_retry: "Opnieuw proberen",
+    no_dev_retry_failed: "Nog steeds geen ondersteunde kaart gevonden.",
+    no_dev_demo: "Demomodus",
+    no_dev_copy_diag: "Diagnose kopiëren",
+    no_dev_exit: "Afsluiten",
 };
 
 static PT_BR: Text = Text {
@@ -1098,4 +1268,17 @@ static PT_BR: Text = Text {
     logs_collect_btn: "Coletar logs", logs_save_btn: "Salvar arquivo...", logs_copy_btn: "Copiar",
     logs_status_empty: "Clique em “Coletar logs”.", logs_status_ready: "Relatório pronto.",
     logs_status_copied: "Copiado.", logs_status_saved: "Salvo.",
+    no_dev_badge: "Não encontrada",
+    no_dev_title: "Nenhuma placa de áudio compatível encontrada",
+    no_dev_subtitle: "Nenhum dispositivo Creative Sound Blaster ativo detectado",
+    no_dev_desc: "Verifique se a placa está instalada, o driver oficial da Creative está ativo e o dispositivo de reprodução está ativado no Windows.",
+    no_dev_supported_label: "Modelos compatíveis",
+    no_dev_detected_label: "Dispositivos de reprodução detectados",
+    no_dev_detected_none: "Nenhum dispositivo de reprodução ativo encontrado.",
+    no_dev_selector_label: "Filtro de dispositivo",
+    no_dev_retry: "Tentar novamente",
+    no_dev_retry_failed: "Ainda nenhuma placa compatível encontrada.",
+    no_dev_demo: "Modo demo",
+    no_dev_copy_diag: "Copiar diagnóstico",
+    no_dev_exit: "Sair",
 };
