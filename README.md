@@ -123,8 +123,8 @@ cargo run -p sbx-command-win -- --probe-mock
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## License
-Licensed under `MIT OR Apache-2.0` (see [LICENSE-MIT](LICENSE-MIT)).
+Licensed under `MIT OR Apache-2.0` (see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)). Third-party crate, font, and icon notices are listed in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ---
 
-**Disclaimer:** This is an independent, unofficial open-source project (`sbx-command-win`) and is not affiliated with, endorsed by, or sponsored by Creative Technology Ltd. Sound Blaster is a registered trademark of Creative Technology Ltd. All other trademarks are the property of their respective owners.
+**Disclaimer:** Unofficial, independent open-source project (`sbx-command-win`). Not affiliated with, endorsed by, or sponsored by Creative Technology Ltd., Dolby Laboratories, Inc., DTS, Inc. (Xperi), ESS Technology, Inc., or Microsoft Corporation. Sound Blaster, SBX, Scout Mode, CrystalVoice, Crystalizer, Smart Volume, and Dialog+ are trademarks or registered trademarks of Creative Technology Ltd. Dolby Digital Live is a trademark of Dolby Laboratories. DTS, DTS Interactive, and Neo:PC are trademarks of DTS, Inc. ESS SABRE is a trademark of ESS Technology, Inc. Windows is a trademark of Microsoft Corporation. All product names are used solely for compatibility identification.

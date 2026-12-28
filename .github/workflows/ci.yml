@@ -24,6 +24,10 @@ jobs:
         run: cargo test --workspace --locked
       - name: Check workspace
         run: cargo check --workspace --locked
+      - name: Install cargo-deny & check licenses
+        run: |
+          cargo install cargo-deny --version 0.22.3 --locked
+          cargo deny check licenses
 
   windows:
     name: Windows x86-64 release & packages
@@ -41,6 +45,11 @@ jobs:
       - name: Run tests
         shell: pwsh
         run: cargo test --workspace --locked
+      - name: Generate THIRD_PARTY_LICENSES.txt via cargo-about
+        shell: pwsh
+        run: |
+          cargo install cargo-about --version 0.9.3 --locked
+          cargo about generate about.hbs -o THIRD_PARTY_LICENSES.txt
       - name: Build release (static CRT)
         shell: pwsh
         run: cargo build --release --target x86_64-pc-windows-msvc --locked

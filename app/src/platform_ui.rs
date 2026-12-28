@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Platform helpers for the About & Diagnostics Collector tab (open URL, save dialog, redaction).
 
 use std::path::PathBuf;
 
 pub const APP_REPO_URL: &str = "https://github.com/termitll/sbx-command-win";
+pub const APP_THIRD_PARTY_LICENSES_URL: &str =
+    "https://github.com/termitll/sbx-command-win/blob/main/THIRD_PARTY_LICENSES.txt";
 pub const APP_LICENSE: &str = "MIT OR Apache-2.0";
 
 /// Redact user-specific environment values (`USERPROFILE`, `HOME`, `USERNAME`, `COMPUTERNAME`)
@@ -216,7 +220,10 @@ pub fn pick_open_json_path(title: &str) -> Result<Option<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_REPO_URL, is_allowlisted_repo_url, replace_case_insensitive};
+    use super::{
+        APP_REPO_URL, APP_THIRD_PARTY_LICENSES_URL, is_allowlisted_repo_url,
+        replace_case_insensitive,
+    };
 
     #[test]
     fn redacts_paths_case_insensitively() {
@@ -230,6 +237,7 @@ mod tests {
     #[test]
     fn allowlist_enforces_path_boundary_and_rejects_control_chars() {
         assert!(is_allowlisted_repo_url(APP_REPO_URL));
+        assert!(is_allowlisted_repo_url(APP_THIRD_PARTY_LICENSES_URL));
         assert!(is_allowlisted_repo_url(&format!("{APP_REPO_URL}/releases/tag/v0.3.1")));
         assert!(!is_allowlisted_repo_url(&format!("{APP_REPO_URL}-evil/releases")));
         assert!(!is_allowlisted_repo_url(&format!("{APP_REPO_URL}/releases foo")));

@@ -1,5 +1,5 @@
 ; Inno Setup 6 installer script for sbx-command-win (Sound Blaster AE-7 Controller).
-; Packages ONLY sbx-command-win.exe (static CRT, no external runtimes), README.md, and LICENSE-MIT.
+; Packages ONLY sbx-command-win.exe (static CRT, no external runtimes), README.md, LICENSE-MIT, LICENSE-APACHE, and THIRD_PARTY_LICENSES.txt.
 ; NO proprietary Creative binaries are ever bundled.
 ;
 ; Build via:
@@ -59,6 +59,8 @@ Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:Add
 Source: "{#StageDir}\sbx-command-win.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\sbx-command-win"; Filename: "{app}\sbx-command-win.exe"; IconFilename: "{app}\sbx-command-win.exe"

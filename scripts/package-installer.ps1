@@ -58,7 +58,7 @@ try {
         & (Join-Path $PSScriptRoot 'package-portable.ps1') @portableArgs
     }
 
-    foreach ($req in @('sbx-command-win.exe', 'README.md', 'LICENSE-MIT')) {
+    foreach ($req in @('sbx-command-win.exe', 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_LICENSES.txt')) {
         $p = Join-Path $StageDir $req
         if (-not (Test-Path -LiteralPath $p)) {
             throw "Required staged file missing: $p (run package-portable.ps1 first)"

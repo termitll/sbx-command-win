@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `iced 0.14` (`tiny-skia`) full GUI for Sound Blaster AE-series (and experimental Z-series) on Windows 11.
 
 use std::time::{Duration, Instant};
@@ -26,8 +28,8 @@ use crate::foreground;
 use crate::i18n;
 use crate::icons;
 use crate::platform_ui::{
-    APP_LICENSE, APP_REPO_URL, open_allowlisted_url, open_repo_url, pick_open_json_path,
-    pick_save_json_path, pick_save_log_path, redact_sensitive,
+    APP_LICENSE, APP_REPO_URL, APP_THIRD_PARTY_LICENSES_URL, open_allowlisted_url, open_repo_url,
+    pick_open_json_path, pick_save_json_path, pick_save_log_path, redact_sensitive,
 };
 use crate::presets::{load_available_eq_presets, load_available_profiles};
 use crate::settings::{
@@ -217,6 +219,7 @@ enum Message {
     SaveLogsRequested,
     CopyLogs,
     OpenRepoUrl,
+    OpenLicensesUrl,
     CheckForUpdates,
     OpenUpdateUrl,
     // No-device contextual dialog
@@ -1728,6 +1731,11 @@ impl SbxWinApp {
                     self.log_status = LogStatus::Failed(e);
                 }
             }
+            Message::OpenLicensesUrl => {
+                if let Err(e) = open_allowlisted_url(APP_THIRD_PARTY_LICENSES_URL) {
+                    self.log_status = LogStatus::Failed(e);
+                }
+            }
             Message::CheckForUpdates => {
                 if self.update_rx.is_none() {
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -3182,9 +3190,25 @@ impl SbxWinApp {
                 Space::new().height(2),
                 info_row(t.about_version, badge(format!("v{}", env!("CARGO_PKG_VERSION")), pal.info_bg, pal.info_fg)),
                 info_row(t.about_frontend, text("iced 0.14 / tiny-skia (sbx-command-win)").size(12.5).color(pal.text_muted).into()),
-                info_row(t.about_license, text(APP_LICENSE).size(12.5).color(pal.text_muted).into()),
+                info_row(
+                    t.about_license,
+                    row![
+                        text(APP_LICENSE).size(12.5).color(pal.text_muted),
+                        link_button(pal, t.about_licenses_btn, Message::OpenLicensesUrl),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ),
                 info_row(t.about_repo, link_button(pal, APP_REPO_URL, Message::OpenRepoUrl)),
                 update_row,
+                rule::horizontal(1.0).style(move |_| rule::Style {
+                    color: pal.border,
+                    radius: border::Radius::default(),
+                    fill_mode: rule::FillMode::Full,
+                    snap: true,
+                }),
+                text(t.about_disclaimer).size(11.5).color(pal.text_muted),
             ]
             .spacing(10),
         );
@@ -3427,6 +3451,8 @@ mod tests {
                 t.no_dev_demo,
                 t.no_dev_copy_diag,
                 t.no_dev_exit,
+                t.about_licenses_btn,
+                t.about_disclaimer,
             ] {
                 assert!(!s.trim().is_empty(), "empty no_dev string for {lang:?}");
             }

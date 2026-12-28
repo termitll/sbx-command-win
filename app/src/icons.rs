@@ -1,4 +1,14 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Embedded monochrome vector SVG icons matching `sbx-command` (no icon-theme dependencies).
+//!
+//! Attribution:
+//! - The 24x24 navigation and audio-control SVG paths follow Feather Icons (`MIT`,
+//!   Copyright (c) 2013-2023 Cole Bemis) and Lucide (`ISC`, Copyright (c) 2022
+//!   Lucide Contributors / portions by Cole Bemis 2013-2022). Full texts are
+//!   included in `THIRD_PARTY_LICENSES.txt`.
+//! - `APP_ICON_SVG` (`app/assets/sbx-command.svg`) is original artwork by `termitll`,
+//!   licensed under `MIT OR Apache-2.0`.
 
 use iced::widget::svg;
 use iced::{Color, Element, Length};

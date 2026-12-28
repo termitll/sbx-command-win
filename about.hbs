@@ -1,0 +1,61 @@
+================================================================================
+sbx-command-win — Third-Party Software Licenses and Notices
+================================================================================
+Generated automatically via cargo-about for target x86_64-pc-windows-msvc.
+sbx-command-win is dual-licensed under MIT OR Apache-2.0 (see LICENSE-MIT and
+LICENSE-APACHE).
+
+Note on dual/conjunctive crates:
+- self_cell (Apache-2.0 OR GPL-2.0-only): used under Apache-2.0.
+- dpi (Apache-2.0 AND MIT): both LICENSE (Apache-2.0) and LICENSE-LIBM-MIT apply.
+- unicode-ident / unicode-properties: Unicode-3.0 applies alongside MIT/Apache-2.0.
+
+SUMMARY:
+{{#each overview}}
+- {{{name}}} ({{count}})
+{{/each}}
+
+MANUAL NOTICES:
+- Embedded UI SVG icons (app/src/icons.rs):
+  Feather Icons (MIT) — Copyright (c) 2013-2023 Cole Bemis.
+  Permission is hereby granted, free of charge, to any person obtaining a copy of
+  this software and associated documentation files (the "Software"), to deal in
+  the Software without restriction, including without limitation the rights to
+  use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+  of the Software, and to permit persons to whom the Software is furnished to do
+  so, subject to the following conditions: the above copyright notice and this
+  permission notice shall be included in all copies or substantial portions of
+  the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+  Lucide Icons (ISC) — Copyright (c) for portions of Lucide are held by Cole
+  Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide
+  are held by Lucide Contributors 2022.
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies. THE SOFTWARE
+  IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES.
+
+- Embedded font notice (iced_graphics 0.14.0): bundles fonts/Iced-Icons.ttf
+  (Fontello, 10 glyphs); upstream per-glyph license metadata pending
+  clarification with iced-rs/iced.
+- App logo (app/assets/sbx-command.svg): original artwork by termitll, licensed
+  under MIT OR Apache-2.0.
+- Non-affiliation disclaimer: unofficial open-source project not affiliated with
+  Creative Technology Ltd., Dolby Laboratories, Inc., DTS, Inc. (Xperi),
+  ESS Technology, Inc., or Microsoft Corporation.
+
+================================================================================
+LICENSE TEXTS
+================================================================================
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{name}}
+--------------------------------------------------------------------------------
+Used by:
+{{#each used_by}}
+  - {{{crate.name}}} v{{{crate.version}}} ({{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}})
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

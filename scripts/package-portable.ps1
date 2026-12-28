@@ -123,9 +123,12 @@ try {
 
     Copy-Item -LiteralPath $ExePath -Destination (Join-Path $StageDir 'sbx-command-win.exe')
     Copy-Item -LiteralPath (Join-Path $Root 'README.md') -Destination (Join-Path $StageDir 'README.md')
-    $LicPath = Join-Path $Root 'LICENSE-MIT'
-    if (Test-Path -LiteralPath $LicPath) {
-        Copy-Item -LiteralPath $LicPath -Destination (Join-Path $StageDir 'LICENSE-MIT')
+    foreach ($legalFile in @('LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_LICENSES.txt')) {
+        $legalPath = Join-Path $Root $legalFile
+        if (-not (Test-Path -LiteralPath $legalPath)) {
+            throw "Required legal notice file missing: $legalPath"
+        }
+        Copy-Item -LiteralPath $legalPath -Destination (Join-Path $StageDir $legalFile)
     }
 
     # Hygiene check: ensure no proprietary Creative files or debug artifacts leaked into dist/.
