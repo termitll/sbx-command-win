@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/termitll/sbx-command-win/releases/download/v0.3.1/sbx-command-win-v0.3.1-win64-portable.zip",
-            "hash": ""
+            "hash": "cb980df9e8e8682acc609e7ed6c3578d8a44b5cd56b936c35d5156101aed956d"
         }
     },
     "bin": "sbx-command-win.exe",

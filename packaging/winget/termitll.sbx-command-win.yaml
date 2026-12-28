@@ -19,6 +19,6 @@ Installers:
   - Architecture: x64
     InstallerType: inno
     InstallerUrl: https://github.com/termitll/sbx-command-win/releases/download/v0.3.1/sbx-command-win-v0.3.1-win64-setup.exe
-    InstallerSha256: 
+    InstallerSha256: 136D863C05CB415C159493EF9784053BFE4E6101CFD2F2D48C955DF8FB89B561
 ManifestType: singleton
 ManifestVersion: 1.6.0
