@@ -3,6 +3,24 @@
 All notable changes to `sbx-command-win` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- **Dark/Light native Win32 tray context menu:** dynamically follows app/system theme (`System` / `Dark` / `Light`) via `uxtheme.dll` (`System32`, ordinals `#135`/`#136`, `WM_SET_THEME`) with localized menu items.
+- **Extended `ISoundCore` hardware controls (all capability-gated):**
+  - `Playback`: `SpeakerConfig` selector (`EnumSpeakerConfig`), **Device Control** card (`InternalLEDControl`, `HPJackMuteSpeaker`, `HPJackOptimizeHP`, `RetainHPLoadSetting`, `SpdifOutSourceSelect`, read-only `JackStatus`), and **SPDIF Encoders** (`DTS Interactive`, `Neo:PC`, `Dolby Digital Live`).
+  - **`Recording` tab:** `CrystalVoice Master`, `Noise Reduction`, `AEC` (Auto Delay + ms), `Mic Smart Volume`, `VoiceFX`, 8-band `Mic EQ`, and `Direct Monitor` (6 inputs).
+  - **`Calibration` tab:** `Bass Management` (crossover, Small Front/Center/Rear/Side, Sub Boost; locked in Direct Mode) and 8-channel `Speaker Calibrator` (`Level` ±20 dB, `Invert`, `Delay` 0–15 ms).
+- **User EQ presets & Import/Export IO:** save/delete user EQ presets (`%AppData%\sbx-command-win\eq-presets\`), delete user SBX profiles, and Import/Export JSON via native Win32 Open/Save dialogs with symlink checks and atomic writes.
+- **Customizable global hotkeys & per-app auto-profile rules:** edit all 6 shortcuts in UI (`Ctrl`/`Alt`/`Shift`/`Win` + `A–Z`/`0–9`/`F1–F12`), plus `game.exe → profile` foreground auto-switching (polled only when rules are active, restoring base profile on exit).
+- **Manual update check (`About`):** zero-extra-crate native `WinHTTP` HTTPS check against GitHub Releases (click-only, no background telemetry).
+- **Level 2 experimental card detection:** `Sound Blaster Z / Z SE / Zx / ZxR / Recon3D` (`--mock-model sbz|sbzse|sbzx|sbzxr|recon3d`).
+- **Automation & packaging manifests:** `.github/workflows/release.yml` (automated `v*` tag release build & upload), `packaging/scoop/sbx-command-win.json`, and `packaging/winget/termitll.sbx-command-win.yaml`.
+
+### Changed
+- **Full 13-language localization (`i18n.rs`):** translated all tabs, banners, tray menu labels, and controls across `EN`, `DE`, `ES`, `FR`, `IT`, `ZH-CN`, `ZH-TW`, `JA`, `KO`, `PL`, `RU`, `NL`, and `PT-BR`.
+- Replaced the ambiguous `Master` footer label with localized `Sound` / `Звук` and a speaker mute icon.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

@@ -51,25 +51,25 @@ flowchart LR
 | **Sound Blaster AE-9PE** | `0x0073` | Experimental | Shares `oem92.inf`; `MSHDAudio` daughter codec `AE-9PEs` (`0x0074`) is excluded |
 | **Sound Blaster (Generic)** | Name fallback | Experimental | Ranked after explicit AE-series models; read-only Core Audio fallback if `ISoundCore` is unavailable |
 
-> Offline UI/profile simulation works for any supported model via `--mock-model ae7|ae5plus|ae5|ae3|ae9|ae9pe|generic`. If you own an experimental AE-series card, please share the output of `--list-devices` and `--probe-file probe.txt` so it can be verified and promoted.
+> Offline UI/profile simulation works for any supported model via `--mock-model ae7|ae5plus|ae5|ae3|ae9|ae9pe|sbz|sbzse|sbzx|sbzxr|recon3d|generic`. Level 2 Z-series / Recon3D detection is included as experimental pending live `--probe-file` reports.
 
 ## Key Features
 - **Native Pure-Rust UI (`iced 0.14` + `tiny-skia`)**:
-  - **Theme Switcher:** `System` (follows Windows `AppsUseLightTheme` with live change detection), `Dark`, and `Light` modes — including a theme-aware 10-band EQ curve drawn in pure Rust.
-  - **System Language Auto-Detection & All 13 Sound Blaster Command Languages:** inline clipped selector starting with **System** followed by **English**, **Deutsch**, **Español**, **Français**, **Italiano**, **简体中文**, **繁體中文**, **日本語**, **한국어**, **Polski**, **Русский**, **Nederlands**, and **Português**.
+  - **Theme Switcher & Dark Tray Menu:** `System` (follows Windows `AppsUseLightTheme` with live change detection), `Dark`, and `Light` modes — synced to the 10-band EQ curve and the native Win32 tray popup menu (`uxtheme.dll`).
+  - **Full 13-Language Localization:** all tabs, banners, footer, and tray menu items translated across **System** plus **English**, **Deutsch**, **Español**, **Français**, **Italiano**, **简体中文**, **繁體中文**, **日本語**, **한국어**, **Polski**, **Русский**, **Nederlands**, and **Português**.
   - **Dynamic Capability Gating & Multi-Device Switching:** probes `EnumFeatures`, `EnumParams`, and `EnumSpeakerConfig` (`0x90000000`) at attach time; disables unsupported controls gracefully and displays an inline device switcher in `Playback` when multiple supported endpoints are active.
   - **Inline Searchable Drawers:** avoids `pick_list` overlay scrolling artifacts under `tiny-skia`.
 - **SBX Acoustic Engine & Scout Mode:** `THXEfx Master OnOff` (single-param delta-safe toggle with `250 ms` `IEventNotify` debounce), `Scout Mode`, `Surround`, `Crystalizer`, `X-Bass` (+ `XOver`), `Smart Volume` (`Normal` / `Loud` / `Night`), `Dialog+`.
-- **10-Band Graphic Equalizer:** live smooth `tiny-skia` response curve, preamp (`±12 dB`), 10 vertical sliders (`±24 dB`), and read-only loading of Creative EQ presets (`%ProgramData%` / `%LocalAppData%`).
-- **Playback, Output & Audio Quality:** active render endpoint status, live peak meter, `Direct Mode` ↔ `DSP Mode`, `Speakers` ↔ `Headphones`, `Headphone Gain (Xamp)` (`Low` / `Normal` / `High`), `ESS SABRE DAC Filter` (`Fast` / `Slow` / `Minimum Phase`), and `Bit Depth` / `Sample Rate` switching via `IPolicyConfig::SetDeviceFormat`.
-- **Profiles:** reads installed Creative JSON profiles (`%ProgramData%` / `%LocalAppData%` using product-aware directory hints with `AE7` fallback) and saves custom profiles atomically under `%AppData%\sbx-command-win\profiles\*.json`.
-- **System Tray, Autostart & Global Hotkeys:** Win32 `Shell_NotifyIconW` tray, per-user `HKCU\...\Run` autostart (no admin required, `--minimized`), global hotkeys (`Ctrl+Alt+D/O/S/M/P/W`), single-instance guard (`WM_SHOW_EXISTING` wakeup), and live `IEventNotify` push sync.
-- **About & Diagnostic Log Collector:** collects Core Audio, endpoint, model, capability, and `ISoundCore` parameter trees with automatic path/username/hostname redaction, copy-to-clipboard, and native `GetSaveFileNameW` export.
+- **10-Band Graphic Equalizer:** live smooth `tiny-skia` response curve, preamp (`±12 dB`), 10 vertical sliders (`±24 dB`), read-only Creative EQ presets, user EQ preset save/delete (`%AppData%\sbx-command-win\eq-presets\`), and JSON Import/Export.
+- **Playback, Device Control & Encoders:** active render endpoint status, live peak meter, `SpeakerConfig`, `Direct Mode` ↔ `DSP Mode`, `Speakers` ↔ `Headphones`, `Headphone Gain (Xamp)`, `ESS SABRE DAC Filter`, `Audio Quality` (`IPolicyConfig::SetDeviceFormat`), `Device Control` (`LED`, `HPJackMuteSpeaker`, `HPJackOptimizeHP`, `RetainHPLoadSetting`, `SpdifOutSourceSelect`, read-only `JackStatus`), `DTS Interactive` (`Neo:PC`), and `Dolby Digital Live`.
+- **Recording (`CrystalVoice`) & Calibration:** `CrystalVoice Master`, `Noise Reduction`, `AEC`, `Mic Smart Volume`, `VoiceFX`, 8-band `Mic EQ`, 6-input `Direct Monitor`, `Bass Management`, and 8-channel `Speaker Calibrator` (`Level`, `Invert`, `Delay`).
+- **Profiles, Auto-Rules & Tray:** Creative JSON profile loader/saver with user delete + Import/Export, per-app `.exe` auto-profile rules, customizable global hotkeys (`Ctrl`/`Alt`/`Shift`/`Win` + `A–Z`/`0–9`/`F1–F12`), `HKCU\...\Run` autostart, single-instance guard, and live `IEventNotify` push sync.
+- **About, Update Check & Diagnostic Log Collector:** manual click-only `WinHTTP` GitHub Releases check (no background telemetry) and redacted diagnostic collector with clipboard copy and native save dialog.
 
 ## Quick Start (Prebuilt Releases)
 Download the latest Windows 11 `x64` artifacts from [GitHub Releases](https://github.com/termitll/sbx-command-win/releases/latest):
-- **`sbx-command-win-v0.2.0-win64-setup.exe`** — Inno Setup 6 installer (EN/RU, per-user default with optional all-users dialog, Start Menu / optional Desktop shortcut, optional autostart, clean uninstall).
-- **`sbx-command-win-v0.2.0-win64-portable.zip`** — portable `.exe` + `README.md` + `LICENSE-MIT` (static CRT, no installation required).
+- **`sbx-command-win-v0.3.0-win64-setup.exe`** — Inno Setup 6 installer (EN/RU, per-user default with optional all-users dialog, Start Menu / optional Desktop shortcut, optional autostart, clean uninstall).
+- **`sbx-command-win-v0.3.0-win64-portable.zip`** — portable `.exe` + `README.md` + `LICENSE-MIT` (static CRT, no installation required).
 - **`SHA256SUMS.txt`** — SHA-256 checksums for the installer, portable ZIP, and unpacked executable.
 
 ### CLI Flags & Diagnostics

@@ -47,8 +47,8 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $assets = @(
-            Get-Item "dist\sbx-command-win-*-win64-setup.exe",
-            Get-Item "dist\sbx-command-win-*-win64-portable.zip",
-            Get-Item "dist\SHA256SUMS.txt"
-          ) | ForEach-Object { $_.FullName }
+            (Get-Item "dist\sbx-command-win-*-win64-setup.exe").FullName
+            (Get-Item "dist\sbx-command-win-*-win64-portable.zip").FullName
+            (Get-Item "dist\SHA256SUMS.txt").FullName
+          )
           gh release create $tag @assets --title $tag --generate-notes --latest
